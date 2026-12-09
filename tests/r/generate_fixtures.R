@@ -2,7 +2,7 @@
 #
 # Reference fixtures for the end-to-end parity tests in tests/e2e_*.rs.
 #
-# Generated against R 4.6.1 with edgeR 4.10.7, limma 3.68.5, statmod 1.5.2 and
+# Generated against R 4.6.1 with edgeR 5.0.0, limma 4.0.0, statmod 1.5.2 and
 # nebula 1.5.9. CI never runs this: the outputs are committed and the Rust side
 # reads them. Run it by hand after an upstream bump and inspect the diff.
 #
@@ -490,7 +490,6 @@ run_core <- function(tag, counts, des, des_grp, grp, coef, pair) {
   )
   put(tag, "ql_uniroot_calls", uniroot_since())
   put(tag, "ql_average_ql_dispersion", ql$average.ql.dispersion)
-  put(tag, "ql_top_proportion", ql$top.proportion)
   put(tag, "ql_dispersion", ql$dispersion[1])
   put(tag, "ql_df_prior_len", length(ql$df.prior))
   put(tag, "ql_s2_prior_len", length(ql$s2.prior))
@@ -633,16 +632,27 @@ write_num(
     "con2_logFC", "con2_LR", "con2_PValue")
 )
 
+# edgeR 5.0 changed glmTreat's z-scores; legacy = TRUE keeps the old ones on
+# the new likelihood ratios. Both are gated, for the plain and the QL fit.
 tr_int <- glmTreat(fac$fit, coef = 2, lfc = 1, null = "interval")
 tr_wc <- glmTreat(fac$fit, coef = 2, lfc = 1, null = "worst.case")
+tr_leg <- glmTreat(fac$fit, coef = 2, lfc = 1, null = "interval", legacy = TRUE)
+tr_ql <- glmTreat(fac$ql, coef = 2, lfc = 1, null = "interval")
+tr_ql_wc <- glmTreat(fac$ql, coef = 2, lfc = 1, null = "worst.case")
+tr_ql_leg <- glmTreat(fac$ql, coef = 2, lfc = 1, null = "interval", legacy = TRUE)
 write_num(
   cbind(
     interval_logFC = tr_int$table$logFC,
     interval_PValue = tr_int$table$PValue,
-    worstcase_PValue = tr_wc$table$PValue
+    worstcase_PValue = tr_wc$table$PValue,
+    legacy_PValue = tr_leg$table$PValue,
+    ql_interval_PValue = tr_ql$table$PValue,
+    ql_worstcase_PValue = tr_ql_wc$table$PValue,
+    ql_legacy_PValue = tr_ql_leg$table$PValue
   ),
   "fac_treat.csv",
-  c("interval_logFC", "interval_PValue", "worstcase_PValue")
+  c("interval_logFC", "interval_PValue", "worstcase_PValue", "legacy_PValue",
+    "ql_interval_PValue", "ql_worstcase_PValue", "ql_legacy_PValue")
 )
 cat("factorial extras written\n")
 

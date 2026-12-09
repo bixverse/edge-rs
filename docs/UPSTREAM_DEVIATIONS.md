@@ -11,7 +11,7 @@ Where `edge-rs` deliberately does not reproduce its upstreams, and why.
 
 Every entry was checked against the installed package, not inferred from
 reading, and names a test that fails if the behaviour drifts back. Section A
-was last checked against edgeR 4.10.7, limma 3.68.5 and nebula 1.5.9, Section B
+was last checked against edgeR 5.0.0, limma 4.0.0 and nebula 1.5.9, Section B
 against the versions each entry names. The committed fixtures come from the
 same edgeR, limma and nebula versions as Section A.
 
@@ -25,7 +25,6 @@ checkout.
 
 | ID | Summary | Severity | Ported to |
 |---|---|---|---|
-| [A4](#a4-the-integer-division-in-the-poisson-regime-is-corrected) | Integer `2/3` in edgeR's C "corrected" | low | `glm/deviance.rs` |
 | [A6](#a6-natural_spline_basis-is-not-rs-ns) | `natural_spline_basis` is not R's `ns()` | none | `numeric/interpolate.rs` |
 | [A9](#a9-trigamma_inverse-uses-the-wrong-large-x-asymptotic) | `trigamma_inverse` large-x asymptotic | low | `numeric/gamma.rs` |
 | [A10](#a10-squeezevar-and-fitfdist-clamp) | `fitFDist` and `squeezeVar` clamp | low | `limma/squeeze_var.rs` |
@@ -44,37 +43,6 @@ checkout.
 ---
 
 # Section A: edgePython disagrees with upstream
-
-## GLM and deviance
-
-### A4. The integer division in the Poisson regime is "corrected"
-
-- **Upstream:** `edgepython/glm_kernels.py:34` (`unit_nb_deviance`) and `edgepython/ql_weights.py:484` (`compute_unit_nb_deviance`)
-- **Ported to:** `src/glm/deviance.rs`, `unit_nb_deviance`
-- **Severity:** up to 7e-4 relative on large counts at small dispersion
-- **Test:** `test_unit_deviance_matches_edger` (`src/ql/chebyshev.rs`)
-
-The Poisson-regime correction in edgeR's C reads
-
-```c
-2 * (y * log(y/mu) - resid - 0.5*resid*resid*phi*(1 + phi*(2/3*resid - y)))
-```
-
-`2/3` is integer division, so it is zero and the term is `-phi*y`. edgePython
-writes `2.0 / 3.0` in both of its unit deviances, and since 0.5 the one in
-`glm_kernels.py` also drives the Levenberg fit and `nbinom_deviance`. Intended or
-not, the C is what every published edgeR result reflects, and edgeR 4.10.7
-still gives the integer-division values. Against `nbinomUnitDeviance`:
-
-| y | mu | phi | edgeR | integer `2/3` | `2.0/3.0` |
-|---|---|---|---|---|---|
-| 1e6 | 1.001e6 | 1e-5 | 90.999333833 | 90.999333833 | 91.0660004996 |
-| 1e6 | 1e6 + 1 | 1e-6 | 9.99899558621e-07 | 9.99899558707e-07 | 9.99900225374e-07 |
-| 100 | 110 | 1e-5 | 0.936965039047 | 0.936965039047 | 0.936965105714 |
-| 0 | 10 | 1e-5 | 19.9989995855 | 19.9989995855 | 19.9989996522 |
-
-Only visible when `phi` is under the 1e-4 threshold *and* counts are large. A
-test at `phi = 1e-10` passes either way. `edge-rs` reproduces the C.
 
 ## Smoothing and limma
 
@@ -294,7 +262,7 @@ calibrated against that, so both ports keep it.
 
 ### B2. `fitFDistRobustly` stops its root solve early
 
-- **Upstream:** limma 3.66 and 3.68.5, `fitFDistRobustly`
+- **Upstream:** limma 3.66, 3.68.5 and 4.0.0, `fitFDistRobustly`
 - **Ported to:** `src/limma/squeeze_var.rs`, `fit_f_dist_robustly`
 - **Severity:** about 1e-4 relative on `df2`
 - **Test:** `test_robust_fit_matches_stock_limma_to_its_own_root_tolerance`
@@ -315,7 +283,7 @@ relative. `tests/e2e_ebayes.rs` sizes its tolerances for that.
 
 ### B3. `exactTestBySmallP` returns one p-value for every gene
 
-- **Upstream:** edgeR 4.8.2 and 4.10.7, `exactTestBySmallP`, final line
+- **Upstream:** edgeR 4.8.2, 4.10.7 and 5.0.0, `exactTestBySmallP`, final line
 - **Ported to:** `src/exact/mod.rs`, the `SmallP` rejection region
 - **Severity:** severe. Every gene reports the same p-value.
 - **Test:** `test_small_p_matches_edger_called_one_gene_at_a_time`
@@ -344,7 +312,7 @@ exactTest(d, rejection.region = "smallp")   # unequal group sizes
 
 ### B4. `binomTest` mishandles exact ties
 
-- **Upstream:** edgeR 4.8.2 and 4.10.7, `binomTest`
+- **Upstream:** edgeR 4.8.2, 4.10.7 and 5.0.0, `binomTest`
 - **Ported to:** `src/exact/mod.rs`, the zero-dispersion limit
 - **Severity:** 0.86 where the answer is 1
 - **Test:** `test_zero_dispersion_uses_the_binomial_test`

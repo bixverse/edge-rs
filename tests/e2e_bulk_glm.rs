@@ -558,11 +558,12 @@ fn test_glm_treat_matches_edger() {
     let inp = input(&l, &l.ave_log_cpm);
     let mask = identified(&common::table("fac_glmfit.csv"), l.n_genes, l.n_coef);
 
-    for (null, column) in [
-        (TreatNull::Interval, "interval_PValue"),
-        (TreatNull::WorstCase, "worstcase_PValue"),
+    for (null, legacy, column) in [
+        (TreatNull::Interval, false, "interval_PValue"),
+        (TreatNull::WorstCase, false, "worstcase_PValue"),
+        (TreatNull::Interval, true, "legacy_PValue"),
     ] {
-        let got = glm_treat(&inp, &fit, None, &Tested::Coef(vec![1]), 1.0, null)
+        let got = glm_treat(&inp, &fit, None, &Tested::Coef(vec![1]), 1.0, null, legacy)
             .expect("glm_treat failed");
         assert_close(
             &got.p_value,
@@ -579,6 +580,7 @@ fn test_glm_treat_matches_edger() {
         &Tested::Coef(vec![1]),
         1.0,
         TreatNull::Interval,
+        false,
     )
     .expect("glm_treat failed");
     assert_close(

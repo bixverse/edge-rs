@@ -19,7 +19,7 @@ mod common;
 use common::{Tol, assert_close, assert_close_scalar};
 
 use edge_rs::glm::ql_fit::{QlFitParams, glm_ql_fit};
-use edge_rs::glm::test::{GlmTestInput, Tested, glm_lrt, glm_ql_ftest};
+use edge_rs::glm::test::{GlmTestInput, Tested, TreatNull, glm_lrt, glm_ql_ftest, glm_treat};
 use edge_rs::prelude::Recycled;
 
 ////////////////
@@ -31,8 +31,14 @@ use edge_rs::prelude::Recycled;
 /// a `2e-3` absolute floor.
 const TOL_COEF: Tol = Tol::new(1e-5, 2e-3);
 
-/// Residual deviance. Needs `3.2e-6`.
+/// Residual deviance at a supplied dispersion. Needs `7.9e-7`.
 const TOL_DEVIANCE: Tol = Tol::new(1e-5, 1e-9);
+
+/// Residual deviance when `glm_ql_fit` estimates the dispersion itself. That
+/// dispersion is only pinned to the Brent tolerance on its fourth root, and the
+/// objective is flat enough at a near-Poisson dispersion that last-bit noise
+/// moves edgeR's optimum by `8e-5`. Needs `3.2e-5`.
+const TOL_QL_DEVIANCE: Tol = Tol::new(1e-4, 1e-9);
 
 /// Posterior and prior quasi-likelihood dispersions, and the adjusted residual
 /// degrees of freedom. These run the deviance through the Chebyshev
@@ -48,11 +54,6 @@ const TOL_DF_PRIOR: Tol = Tol::new(1e-5, 1e-9);
 /// F statistics. Needs `0` beyond a `1e-4` absolute floor, which covers F around
 /// `1e-4` (a p-value of one either way).
 const TOL_F: Tol = Tol::new(1e-5, 1e-4);
-
-/// Top-abundance proportion used when the NB dispersion is estimated rather than
-/// supplied. It comes off its own lowess span, so it is coarser than what it
-/// feeds. Needs `2.4e-4`.
-const TOL_TOP_PROPORTION: Tol = Tol::rel(1e-3);
 
 /// P-values on the natural scale. Needs `1.6e-4`.
 const TOL_P_VALUE: Tol = Tol::new(1e-3, 1e-300);
@@ -155,7 +156,7 @@ fn test_glm_ql_fit_matches_edger() {
         let want = common::table(&format!("{}_ql.csv", d.tag));
 
         // `dispersion = None` estimates the NB dispersion from the most abundant
-        // genes and reports `top_proportion`. The fixture uses glmQLFit.default
+        // genes. The fixture uses glmQLFit.default
         // for the same reason: the DGEList method hardcodes a top decile.
         let fit = glm_ql_fit(
             &l.counts,
@@ -177,13 +178,6 @@ fn test_glm_ql_fit_matches_edger() {
             s.get(d.tag, "ql_average_ql_dispersion"),
             TOL_S2,
             &format!("{}/average_ql_dispersion", d.tag),
-        );
-        assert_close_scalar(
-            fit.top_proportion
-                .expect("a dispersion was estimated, so this is reported"),
-            s.get(d.tag, "ql_top_proportion"),
-            TOL_TOP_PROPORTION,
-            &format!("{}/top_proportion", d.tag),
         );
         assert_close_scalar(
             fit.dispersion.get(0, 0, l.n_samples),
@@ -215,7 +209,7 @@ fn test_glm_ql_fit_matches_edger() {
         assert_close(
             &fit.deviance,
             want.column("deviance"),
-            TOL_DEVIANCE,
+            TOL_QL_DEVIANCE,
             &format!("{}/ql_deviance", d.tag),
         );
 
@@ -363,6 +357,67 @@ fn test_glm_ql_ftest_matches_edger() {
             s.get(d.tag, "qlf_df_test"),
             Tol::rel(0.0),
             &format!("{}/qlf_df_test", d.tag),
+        );
+    }
+}
+
+//////////////
+// glmTreat //
+//////////////
+
+#[test]
+fn test_glm_treat_on_a_ql_fit_matches_edger() {
+    // The F-test flavour edgeR 5.0 introduced, plus `legacy = TRUE`.
+    let l = load(&DATASETS[0]);
+    let want = common::table("fac_treat.csv");
+
+    let fit = glm_ql_fit(
+        &l.counts,
+        l.n_genes,
+        l.n_samples,
+        &l.design,
+        l.n_coef,
+        None,
+        &l.offset,
+        None,
+        &l.ave_log_cpm,
+        None,
+    )
+    .expect("glm_ql_fit failed");
+    let base = fit.as_glm_fit();
+    let ql = fit.ql_summary();
+    let input = GlmTestInput {
+        counts: &l.counts,
+        n_genes: l.n_genes,
+        n_samples: l.n_samples,
+        design: &l.design,
+        n_coef: l.n_coef,
+        dispersion: &fit.dispersion,
+        offset: &l.offset,
+        weights: None,
+        log_cpm: Some(&l.ave_log_cpm),
+    };
+
+    for (null, legacy, column) in [
+        (TreatNull::Interval, false, "ql_interval_PValue"),
+        (TreatNull::WorstCase, false, "ql_worstcase_PValue"),
+        (TreatNull::Interval, true, "ql_legacy_PValue"),
+    ] {
+        let got = glm_treat(
+            &input,
+            &base,
+            Some(&ql),
+            &Tested::Coef(vec![1]),
+            1.0,
+            null,
+            legacy,
+        )
+        .expect("glm_treat failed");
+        assert_close(
+            &got.p_value,
+            want.column(column),
+            TOL_P_VALUE,
+            &format!("fac/treat_{column}"),
         );
     }
 }

@@ -20,12 +20,6 @@
 //! edgePython. Panel boundaries and the affine maps onto `[-1, 1]` live in
 //! `Panel` tables next to the coefficients they index.
 //!
-//! ### Deviations from edgePython
-//!
-//! [`unit_nb_deviance`] follows edgeR's C: the small-`phi` series has
-//! `2/3*resid` with integer operands, which is identically zero. edgePython
-//! "corrects" it to `2.0/3.0*resid`. See `UPSTREAM_DEVIATIONS.md` A4.
-//!
 //! ### References
 //!
 //! Lund, Nettleton, McCarthy and Smyth, SAGMB 11(5), 2012
@@ -1283,19 +1277,19 @@ mod tests {
         (0.0, 5.0, 0.1, 8.10930176300355),
         (0.0, 1e-6, 0.1, 1.907697488390024e-06),
         (1e-8, 5.0, 0.1, 8.109301378236367),
-        (0.5, 5.0, 1e-6, 6.6973946289643775),
-        (3.0, 5.0, 1e-5, 0.935006256387544),
+        (0.5, 5.0, 1e-6, 6.697394629025128),
+        (3.0, 5.0, 1e-5, 0.9350062569208772),
         (5.0, 5.0, 0.5, 0.0),
         (100.0, 100.0, 2.0, 0.0),
-        (1e5, 1e5 + 10.0, 1e-5, 0.0009999333330125001),
-        (1e6, 1e6 + 1.0, 1e-6, 9.998995586213226e-07),
+        (1e5, 1e5 + 10.0, 1e-5, 0.0009999999996791668),
+        (1e6, 1e6 + 1.0, 1e-6, 9.999002252879893e-07),
         (1e6, 1e6, 5.0, 0.0),
         (0.0, 0.001, 0.2, 0.001999569767954525),
         (7.0, 7.0, 1e-6, 0.0),
-        (1e4, 1.0, 1e-6, 164109.8270387379),
-        (1e4, 1e4 + 3.0, 1e-5, 0.0008188200407417032),
+        (1e4, 1.0, 1e-6, 164109.16057205122),
+        (1e4, 1e4 + 3.0, 1e-5, 0.0008188218407417032),
         (2.0, 1e8, 0.001, 22997.00853998624),
-        (1e6, 1.001e6, 1e-5, 90.99933383298236),
+        (1e6, 1.001e6, 1e-5, 91.06600049964902),
     ];
 
     /// Closed-form unit deviance with no numerical care. The authority away from
@@ -1639,7 +1633,7 @@ mod tests {
     // unit deviance //
     // ------------- //
 
-    /// edgeR 4.8.2 via `nbinomUnitDeviance`.
+    /// edgeR 5.0.0 via `nbinomUnitDeviance`.
     #[test]
     fn test_unit_deviance_matches_edger() {
         let errors: Vec<(f64, f64)> = DEVIANCE_REF

@@ -28,7 +28,7 @@ use crate::glm::test::QlSummary;
 use crate::limma::squeeze_var::{SqueezeVarParams, squeeze_var};
 use crate::prelude::*;
 use crate::ql::weights::{compute_adjust_vec, update_prior};
-use crate::utils::design::{choose_lowess_span, gather_rows};
+use crate::utils::design::gather_rows;
 
 ////////////
 // Consts //
@@ -44,7 +44,7 @@ const MAX_DISPERSION: f64 = 4.0;
 const MIN_DF: f64 = 1e-8;
 
 /// `small_n` for the automatic top-abundance proportion.
-const TOP_PROPORTION_SMALL_N: usize = 20;
+const TOP_PROPORTION_SMALL_N: f64 = 20.0;
 
 /// `min_span` for the automatic top-abundance proportion.
 const TOP_PROPORTION_MIN_SPAN: f64 = 0.02;
@@ -251,9 +251,11 @@ fn dispersion_from_top_genes<T: EdgeFloat>(
     let selected_offset = offset.subset(kept, n_samples);
     let selected_weights = weights.map(|w| w.subset(kept, n_samples));
 
-    // Already a subset, chosen by abundance: no second subsetting.
+    // Already a subset, chosen by abundance: no second subsetting, and edgeR
+    // >= 5.0 no longer drops low row sums from it either.
     let params = CoxReidParams {
         subset: None,
+        min_row_sum: 0.0,
         ..Default::default()
     };
     common_dispersion_cox_reid(
@@ -328,14 +330,13 @@ fn resolve_dispersion<T: EdgeFloat>(
             p
         }
         None => {
+            // edgeR >= 5.0 evaluates the span on the unrounded n * sqrt(df).
             let df_residual = (n_samples - n_coef) as f64;
-            let scale = (n_genes as f64 * df_residual.sqrt()).round() as usize;
-            choose_lowess_span(
-                scale,
-                TOP_PROPORTION_SMALL_N,
-                TOP_PROPORTION_MIN_SPAN,
-                TOP_PROPORTION_POWER,
-            )
+            let scale = n_genes as f64 * df_residual.sqrt();
+            (TOP_PROPORTION_MIN_SPAN
+                + (1.0 - TOP_PROPORTION_MIN_SPAN)
+                    * (TOP_PROPORTION_SMALL_N / scale).powf(TOP_PROPORTION_POWER))
+            .min(1.0)
         }
     };
 
