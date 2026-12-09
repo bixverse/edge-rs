@@ -26,7 +26,8 @@ from scipy import sparse
 
 from edge_rs import _edge_rs
 from edge_rs._limma import make_contrasts
-from edge_rs._validate import CONF, tested
+from edge_rs._pipelines import run_edger_ql
+from edge_rs._validate import CONF, Coef, Contrast, tested
 
 ###########
 # Globals #
@@ -484,3 +485,111 @@ def nebula(
             {c: res[c] for c in GENE_COLUMNS if res[c] is not None}, index=index
         ),
     )
+
+
+###############
+# edgeR QL on pseudobulk AnnData #
+###############
+
+
+@beartype(conf=CONF)
+def _counts_pseudobulk(
+    adata: AnnData, layer: str | None
+) -> tuple[np.ndarray, pd.Index]:
+    """The count matrix as dense (n_genes, n_samples), and gene names.
+
+    Pseudobulk AnnData is (n_samples, n_genes) in the layer.
+    We transpose to (n_genes, n_samples) for edge-rs.
+    """
+    match layer:
+        case None:
+            x, var_names = adata.X, adata.var_names
+        case str() if layer in adata.layers:
+            x, var_names = adata.layers[layer], adata.var_names
+        case "raw" if adata.raw is not None:
+            x, var_names = adata.raw.X, adata.raw.var_names
+        case _:
+            raise ValueError(
+                f"No layers[{layer!r}]. Layers are {list(adata.layers)}; "
+                "`layer=None` reads X, `layer='raw'` reads adata.raw.X."
+            )
+    if not isinstance(x, np.ndarray | sparse.spmatrix | sparse.sparray):
+        raise TypeError(
+            f"The counts are a {type(x).__name__}; load them into memory as a "
+            "scipy sparse matrix or a NumPy array."
+        )
+    # Convert to dense; pseudobulk is small enough
+    mat = sparse.csr_matrix(x).toarray()
+    if mat.ndim != 2:
+        raise ValueError("Counts must be 2-D")
+    # Transpose: pseudobulk is (samples, genes) -> edge-rs wants (genes, samples)
+    return mat.T, var_names
+
+
+@beartype(conf=CONF)
+def edger(
+    adata: AnnData,
+    design: str | np.ndarray | pd.DataFrame,
+    *,
+    layer: str | None = "sum",
+    coef: Coef | None = None,
+    contrast: Contrast | None = None,
+    norm_method: Literal["TMM", "TMMwsp", "RLE", "upperquartile", "none"] = "TMM",
+    filter: bool = True,
+    robust: bool = False,
+    legacy: bool = False,
+) -> pd.DataFrame:
+    """edgeR quasi-likelihood DE on pseudobulk AnnData.
+
+    Args:
+        adata: Pseudobulk AnnData (e.g., from scanpy.get.aggregate).
+               Rows = samples, columns = genes. Layer should hold raw counts.
+        design: Formulaic formula over adata.obs, or precomputed design matrix.
+        layer: Count layer. Default "sum" for pseudobulk.
+        coef: Coefficient(s) to test (position, name, or sequence).
+        contrast: Contrast weights over design columns. Exclusive with coef.
+        norm_method: Normalisation method.
+        filter: Run filter_by_expr first (default True).
+        robust: Robust empirical Bayes.
+        legacy: edgeR pre-4.0 pipeline.
+
+    Returns:
+        pandas DataFrame: feature_id, log_fc (log2), log_cpm, f_stat, p_value, fdr.
+    """
+    # Get counts and gene names (transposed to gene-major)
+    counts, var_names = _counts_pseudobulk(adata, layer)
+    feature_ids = list(var_names)
+
+    # Design matrix
+    if isinstance(design, str):
+        formula = _formula(design)
+        mm, names = _model_matrix(pd.DataFrame(adata.obs), formula)
+    elif isinstance(design, pd.DataFrame):
+        mm = design.reindex(adata.obs_names).to_numpy(dtype=np.float64)
+        names = list(design.columns)
+    else:
+        mm = np.asarray(design, dtype=np.float64)
+        names = [f"coef_{i}" for i in range(mm.shape[1])]
+
+    # Validate shapes
+    if counts.shape[1] != mm.shape[0]:
+        raise ValueError(
+            f"Counts has {counts.shape[1]} samples but design has {mm.shape[0]} rows. "
+            "Pseudobulk rows must match design rows (one per sample)."
+        )
+    design_matrix = pl.DataFrame(mm, schema=names, orient="row")
+
+    # Call existing edge-rs pipeline
+    res = run_edger_ql(
+        counts=counts,
+        design=design_matrix,
+        feature_ids=feature_ids,
+        coef=coef,
+        contrast=contrast,
+        norm_method=norm_method,
+        filter=filter,
+        robust=robust,
+        legacy=legacy,
+    )
+    # Convert polars to pandas without pyarrow
+    return pd.DataFrame(res.to_dicts())

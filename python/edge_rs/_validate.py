@@ -154,16 +154,18 @@ def coef_positions(coef: Coef, names: Sequence[str], n_coef: int) -> list[int]:
         ValueError: On an unknown name or a position outside the design.
     """
     wanted = [coef] if isinstance(coef, int | str) else list(coef)
-    out = []
+    out: list[int] = []
     for c in wanted:
         if isinstance(c, str):
             if c not in names:
                 raise ValueError(f"Coefficient {c!r} is not one of {list(names)}.")
             out.append(list(names).index(c))
-        elif not 0 <= c < n_coef:
-            raise ValueError(f"Coefficient {c} is outside 0..{n_coef - 1}.")
-        else:
+        elif isinstance(c, int):
+            if not 0 <= c < n_coef:
+                raise ValueError(f"Coefficient {c} is outside 0..{n_coef - 1}.")
             out.append(c)
+        else:
+            raise TypeError(f"Coefficient {c!r} must be int or str.")
     return out
 
 
