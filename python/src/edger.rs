@@ -7,6 +7,7 @@ use edge_rs::core::expression;
 use edge_rs::dispersion::estimate::estimate_disp;
 use edge_rs::glm::ql_fit::{self, QlFit, QlFitParams};
 use edge_rs::glm::test::{GlmTestInput, Tested, glm_ql_ftest as ql_ftest};
+use edge_rs::glm::threshold::FTestThreshold;
 use edge_rs::prelude::Recycled;
 use edge_rs::results::{self, SortBy};
 use numpy::{IntoPyArray, PyArray1, PyArray2, PyReadonlyArray1, PyReadonlyArray2};
@@ -242,19 +243,24 @@ pub fn glm_ql_fit<'py>(
 /// * `coef` - 0-based design columns to drop from the null
 /// * `contrast` - Column-major `n_coef * n_contrasts` weights; wins over `coef`
 /// * `n_contrasts` - Contrast columns
+/// * `lfc` - Log2 fold-change threshold, one value or one per tested
+///   coefficient. All zero is the point null.
+/// * `upshot` - UPSHOT rather than TREAT under a threshold
 ///
 /// ### Returns
 ///
 /// Dict of `log_fc`, `log_cpm`, `f_stat`, `p_value`, `df_total` per gene and
 /// the scalar `df_test`.
 #[pyfunction]
-#[pyo3(signature = (fit, coef, contrast, n_contrasts))]
+#[pyo3(signature = (fit, coef, contrast, n_contrasts, lfc, upshot))]
 pub fn glm_ql_ftest<'py>(
     py: Python<'py>,
     fit: &QlFitPy,
     coef: Option<Vec<usize>>,
     contrast: Option<Vec<f64>>,
     n_contrasts: usize,
+    lfc: Vec<f64>,
+    upshot: bool,
 ) -> PyResult<Bound<'py, PyDict>> {
     let tested = match (contrast, coef) {
         (Some(values), _) => Tested::Contrast {
@@ -281,12 +287,17 @@ pub fn glm_ql_ftest<'py>(
                 weights: None,
                 log_cpm: Some(&fit.ave_log_cpm),
             };
+            let threshold = lfc
+                .iter()
+                .any(|v| *v != 0.0)
+                .then(|| FTestThreshold::new(lfc, upshot));
             ql_ftest(
                 &input,
                 &fit.fit.as_glm_fit(),
                 &fit.fit.ql_summary(),
                 &tested,
                 true,
+                threshold.as_ref(),
             )
         })
         .map_err(EdgeErr::from)?;

@@ -32,6 +32,36 @@ class QLFit:
     @property
     def average_ql_dispersion(self) -> float | None: ...
 
+class BinQLFit:
+    """A fitted quasi-likelihood binomial GLM, edgeR's `DGEBIN`."""
+
+    @property
+    def n_genes(self) -> int: ...
+    @property
+    def n_samples(self) -> int: ...
+    @property
+    def n_coef(self) -> int: ...
+    @property
+    def coef_names(self) -> list[str]: ...
+    @property
+    def coefficients(self) -> np.ndarray: ...
+    @property
+    def fitted(self) -> np.ndarray: ...
+    @property
+    def deviance(self) -> np.ndarray: ...
+    @property
+    def df_residual_adj(self) -> np.ndarray: ...
+    @property
+    def s2_post(self) -> np.ndarray: ...
+    @property
+    def s2_prior(self) -> np.ndarray: ...
+    @property
+    def df_prior(self) -> np.ndarray: ...
+    @property
+    def ave_log_cpm(self) -> np.ndarray: ...
+    @property
+    def average_ql_dispersion(self) -> float: ...
+
 class LinearFit:
     """A linear model fit, limma's `MArrayLM`."""
 
@@ -119,6 +149,25 @@ def glm_ql_ftest(
     coef: list[int] | None,
     contrast: list[float] | None,
     n_contrasts: int,
+    lfc: list[float],
+    upshot: bool,
+) -> dict[str, Any]: ...
+def bin_ql_fit(
+    successes: np.ndarray,
+    failures: np.ndarray,
+    design: np.ndarray,
+    abundance_trend: bool,
+    robust: bool,
+    prior_count: float,
+    coef_names: list[str],
+) -> BinQLFit: ...
+def bin_ql_ftest(
+    fit: BinQLFit,
+    coef: list[int] | None,
+    contrast: list[float] | None,
+    n_contrasts: int,
+    lor: list[float],
+    upshot: bool,
 ) -> dict[str, Any]: ...
 def top_tags(
     log_fc: np.ndarray,

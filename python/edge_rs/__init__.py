@@ -17,6 +17,11 @@ Step by step, as in edgeR and limma:
     >>> fit = edge_rs.glm_ql_fit(counts[keep], design, lib_size=lib, norm_factors=nf)
     >>> edge_rs.top_tags(edge_rs.glm_ql_ftest(fit, coef="treated"))
 
+Differential proportions from paired counts (methylation, composition):
+
+    >>> fit = edge_rs.bin_ql_fit(methylated, unmethylated, design)
+    >>> edge_rs.top_tags(edge_rs.bin_ql_ftest(fit, coef="treated"))
+
 NEBULA on an `AnnData`, cells x genes as scanpy keeps them, with the
 `anndata` extra:
 
@@ -34,6 +39,7 @@ full matrix through a gene subset.
 from importlib.metadata import version
 from typing import TYPE_CHECKING
 
+from edge_rs._binomial import bin_ql_fit, bin_ql_ftest
 from edge_rs._core import (
     ave_log_cpm,
     calc_norm_factors,
@@ -42,7 +48,7 @@ from edge_rs._core import (
     remove_batch_effect,
 )
 from edge_rs._dgelist import DgeList, make_dgelist
-from edge_rs._edge_rs import EdgeRsError, LinearFit, QLFit, gpu_available
+from edge_rs._edge_rs import BinQLFit, EdgeRsError, LinearFit, QLFit, gpu_available
 from edge_rs._edger import QLTest, glm_ql_fit, glm_ql_ftest, top_tags
 from edge_rs._limma import (
     Voom,
@@ -63,6 +69,7 @@ if TYPE_CHECKING:
 __version__ = version("edge-rs")
 
 __all__ = [
+    "BinQLFit",
     "DgeList",
     "EdgeRsError",
     "LinearFit",
@@ -70,6 +77,8 @@ __all__ = [
     "QLTest",
     "Voom",
     "ave_log_cpm",
+    "bin_ql_fit",
+    "bin_ql_ftest",
     "calc_norm_factors",
     "contrasts_fit",
     "cpm",
