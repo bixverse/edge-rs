@@ -46,4 +46,5 @@ pub mod ql;
 pub mod results;
 pub mod sc;
 pub mod splicing;
+pub mod splicing_ql;
 pub mod utils;

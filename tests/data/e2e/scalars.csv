@@ -42,6 +42,7 @@ bin,fit_grp_method_oneway,1
 bin,ql_average_ql_dispersion,2.6342457341727163
 bin,ql_df_prior_len,400
 bin,ql_s2_prior_len,400
+exon,ql_average_ql_dispersion,1.0376319017195905
 pois_legacy,uniroot_calls,0
 pois_legacy,df_prior_len,1
 pois_legacy,n_bound_differs,83

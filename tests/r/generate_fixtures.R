@@ -850,6 +850,96 @@ write_num(
 )
 cat("binomial written\n")
 
+##############
+# diffSplice #
+##############
+
+# Dataset E, "exons". 200 genes of 1 to 12 exons in 8 samples, two groups of
+# four crossed with a two-level batch. Every branch of the C solver is hit:
+# two-exon genes take the shortcut, 3 to 10 exons the leave-one-out refits and
+# 12 the joint-fit approximation. One gene in eight has an exon that moves on
+# its own. Gene ids are sorted and contiguous, so edgeR's reordering is a no-op.
+make_exons <- function() {
+  set.seed(20260713)
+  ng <- 200L
+  n_ex <- sample(c(1L, 2L, 3L, 4L, 6L, 12L), ng, replace = TRUE)
+  gene <- rep(seq_len(ng), n_ex)
+  ne <- length(gene)
+  grp <- factor(rep(c("A", "B"), each = 4))
+  bat <- factor(rep(1:2, 4))
+  gene_mu <- exp(runif(ng, log(20), log(2000)))[gene]
+  exon_share <- rexp(ne)
+  gene_fc <- rnorm(ng, 0, 0.5)[gene]
+  ds <- numeric(ne)
+  hit <- which(n_ex > 1 & seq_len(ng) %% 8 == 0)
+  for (g in hit) ds[which(gene == g)[1]] <- sample(c(-1.5, 1.5), 1)
+  counts <- matrix(0L, ne, 8)
+  for (j in 1:8) {
+    lfc <- (gene_fc + ds) * (grp[j] == "B") + 0.2 * (bat[j] == "2")
+    counts[, j] <- rnbinom(ne, mu = gene_mu * exon_share * exp(lfc) / 2, size = 10)
+  }
+  list(counts = counts, gene = gene, grp = grp, bat = bat)
+}
+
+if (!file.exists(file.path(DATA_DIR, "exon_counts.csv"))) {
+  e <- make_exons()
+  write_int(e$counts, "exon_counts.csv")
+  write_int(cbind(gene = e$gene), "exon_gene.csv")
+  d <- model.matrix(~ e$bat + e$grp)
+  colnames(d) <- c("Int", "bat2", "grpB")
+  write_num(d, "exon_design.csv")
+  cat("wrote exon inputs\n")
+}
+
+ex_counts <- read_int("exon_counts.csv")
+ex_gene <- read_int("exon_gene.csv")[, 1]
+ex_des <- read_num("exon_design.csv")
+dimnames(ex_counts) <- NULL
+
+ex_fit <- glmQLFit(ex_counts, ex_des, lib.size = colSums(ex_counts), robust = TRUE)
+ds_coef <- diffSplice(ex_fit, geneid = ex_gene, coef = 3, verbose = FALSE)
+ds_con <- diffSplice(ex_fit, geneid = ex_gene, contrast = c(0, -1, 1), verbose = FALSE)
+put("exon", "ql_average_ql_dispersion", ex_fit$average.ql.dispersion)
+write_num(
+  cbind(ave_log_cpm = ex_fit$AveLogCPM),
+  "exon_avelogcpm.csv",
+  "ave_log_cpm"
+)
+write_num(
+  cbind(
+    exon_row = as.integer(rownames(ds_coef$coefficients)),
+    coef = ds_coef$coefficients[, 1],
+    t = ds_coef$t[, 1],
+    p_value = ds_coef$p.value[, 1],
+    con_coef = ds_con$coefficients[, 1],
+    con_p_value = ds_con$p.value[, 1]
+  ),
+  "exon_diffsplice.csv",
+  c("exon_row", "coef", "t", "p_value", "con_coef", "con_p_value")
+)
+ng_kept <- length(ds_coef$gene.F)
+write_num(
+  cbind(
+    gene = as.integer(rownames(ds_coef$gene.genes)),
+    n_exons = ds_coef$gene.genes$NExons,
+    df_prior = rep_len(ds_coef$gene.df.prior, ng_kept),
+    df_residual = ds_coef$gene.df.residual,
+    df_total = ds_coef$gene.df.total,
+    s2 = ds_coef$gene.s2,
+    s2_prior = rep_len(ds_coef$gene.s2.prior, ng_kept),
+    s2_post = ds_coef$gene.s2.post,
+    F = ds_coef$gene.F[, 1],
+    p_value = ds_coef$gene.F.p.value[, 1],
+    simes = ds_coef$gene.simes.p.value[, 1],
+    bonferroni = ds_coef$gene.bonferroni.p.value[, 1],
+    con_p_value = ds_con$gene.F.p.value[, 1]
+  ),
+  "exon_diffsplice_gene.csv",
+  c("gene", "n_exons", "df_prior", "df_residual", "df_total", "s2", "s2_prior",
+    "s2_post", "F", "p_value", "simes", "bonferroni", "con_p_value")
+)
+cat("diffSplice written\n")
+
 #############################################
 # Poisson extras: legacy QL and the bound   #
 #############################################
