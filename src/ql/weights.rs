@@ -99,7 +99,7 @@ pub struct AdjustedDeviance {
 /// ```
 ///
 /// with `(alpha, kappa)` from [`compute_weight`], `d` the unit deviance and `h`
-/// the leverage under working weights `mu / (1 + mu phi w / prior)`.
+/// the leverage under working weights `mu w / (1 + mu phi / prior)`.
 /// Observations with complementary leverage below `THRESHOLD_ZERO` drop out
 /// of both sums.
 ///
@@ -412,7 +412,7 @@ fn validate_prior(prior: &[f64], n_genes: usize) -> Result<(), EdgeErrors> {
 /// Adjusted deviance, degrees of freedom and their ratio for one gene.
 ///
 /// Leverages come from the QR of `sqrt(W) X` with working weight
-/// `mu / (1 + mu phi w / prior)`. edgeR's `qr_hat` uses LINPACK's `dqrdc2`,
+/// `mu w / (1 + mu phi / prior)`. edgeR's `qr_hat` uses LINPACK's `dqrdc2`,
 /// which truncates at the numerical rank; [`hat_diagonal`] does not. The two
 /// differ only for a rank-deficient weighted design with non-negligible column
 /// norms, which needs a tiny non-zero fitted mean. edgeR's GLM returns exact
@@ -450,7 +450,9 @@ fn adjust_one_gene(
     for (sample, &mu_j) in mu.iter().enumerate() {
         let phi = dispersion.get(sample);
         let w = weights.map_or(1.0, |w| w.get(sample));
-        let working = (mu_j / (1.0 + (mu_j * phi * w / prior))).sqrt();
+        // edgeR >= 5.0 treats `w` as a prior weight here; 4.x scaled the
+        // dispersion by it instead.
+        let working = (mu_j * w / (1.0 + mu_j * phi / prior)).sqrt();
         let row = &design[sample * n_coef..(sample + 1) * n_coef];
         let out = &mut weighted_design[sample * n_coef..(sample + 1) * n_coef];
         for (slot, &x) in out.iter_mut().zip(row) {
@@ -723,7 +725,8 @@ mod tests {
     ///               2,2,2,0.5,0.5,0.5, 1,1,1,1,1,1, 1,2,1,0.5,1,1),
     ///             nrow = 6, byrow = TRUE)
     /// wm2 <- edgeR:::.compressWeights(y, w)
-    /// .Call(edgeR:::.cxx_compute_adj_vec, y, mu, X, dm, 1.25, wm2)
+    /// # edgeR 5.0.0
+    /// .Call(edgeR:::.cxx_compute_adj_vec, y, mu, X, dm, 1.25, wm2, 1L)
     /// ```
     #[test]
     fn test_weights_match_edger() {
@@ -756,19 +759,19 @@ mod tests {
             ],
             &[
                 3.954_058_331_932_422_7,
-                3.995_405_261_291_514,
-                6.298_973_859_851_691,
-                1.949_129_177_816_912_6,
+                3.992_993_269_866_231_4,
+                6.928_928_468_829_564,
+                1.949_129_177_816_912,
                 0.0,
-                4.001_941_748_985_114,
+                4.001_941_531_870_951,
             ],
             &[
                 0.025_563_459_544_095_425,
-                0.004_975_455_632_608_117,
-                2.061_402_395_693_523_5,
-                0.048_195_081_267_920_54,
+                0.004_978_461_086_289_517,
+                1.873_986_701_338_041,
+                0.048_195_081_267_920_555,
                 0.0,
-                0.017_791_705_067_030_712,
+                0.017_791_706_032_269_99,
             ],
         );
     }

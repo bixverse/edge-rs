@@ -17,10 +17,11 @@ use rayon::prelude::*;
 
 use crate::glm::fit::{GlmFit, glm_fit};
 use crate::glm::levenberg::{LevenbergParams, mglm_levenberg};
+use crate::glm::threshold::{FTestThreshold, ThresholdProblem, threshold_ftest};
 use crate::numeric::dist::{chisq_sf, f_sf, norm_cdf, norm_ppf, t_sf};
 use crate::prelude::*;
 use crate::utils::design::{
-    contrast_as_coef, design_as_factor, drop_columns, matrix_rank, non_estimable,
+    contrast_as_coef, design_as_factor, drop_columns, gather_rows, matrix_rank, non_estimable,
 };
 
 ////////////
@@ -1026,11 +1027,14 @@ pub fn glm_lrt<T: EdgeFloat>(
 /// * `tested` - Coefficients or contrast under test
 /// * `poisson_bound` - Apply the Poisson bound. Silently ignored, as in edgeR,
 ///   when `ql.df_residual_zeros` is `None` (current pipeline).
+/// * `threshold` - Test against a fold-change threshold (edgeR >= 5.0's `lfc`
+///   and `upshot`). `None` is the point null.
 ///
 /// ### Returns
 ///
 /// The F statistics, their p-values and the denominator degrees of freedom, or
-/// [`EdgeErrors`] if a shape disagrees or the null refit fails.
+/// [`EdgeErrors`] if a shape disagrees or the null refit fails. Under a
+/// threshold the statistic is the upper F quantile of the threshold p-value.
 ///
 /// ### References
 ///
@@ -1042,6 +1046,7 @@ pub fn glm_ql_ftest<T: EdgeFloat>(
     ql: &QlSummary<'_>,
     tested: &Tested,
     poisson_bound: bool,
+    threshold: Option<&FTestThreshold>,
 ) -> Result<GlmTest, EdgeErrors> {
     validate_ql(input, ql)?;
     let out = glm_lrt(input, fit, tested, Some(ql))?;
@@ -1055,17 +1060,23 @@ pub fn glm_ql_ftest<T: EdgeFloat>(
     let df_total: Vec<f64> = (0..input.n_genes)
         .map(|gene| (recycle(ql.df_prior, gene) + df_residual[gene]).min(cap))
         .collect();
-    let statistic: Vec<f64> = out
-        .statistic
-        .iter()
-        .zip(ql.s2_post.iter())
-        .map(|(lr, s2)| lr / out.df_test / s2)
-        .collect();
-    let mut p_value = statistic
-        .par_iter()
-        .zip(df_total.par_iter())
-        .map(|(f, df2)| f_sf(f.max(0.0), out.df_test, *df2))
-        .collect::<Result<Vec<f64>, EdgeErrors>>()?;
+    let (statistic, mut p_value) = match threshold {
+        None => {
+            let statistic: Vec<f64> = out
+                .statistic
+                .iter()
+                .zip(ql.s2_post.iter())
+                .map(|(lr, s2)| lr / out.df_test / s2)
+                .collect();
+            let p_value = statistic
+                .par_iter()
+                .zip(df_total.par_iter())
+                .map(|(f, df2)| f_sf(f.max(0.0), out.df_test, *df2))
+                .collect::<Result<Vec<f64>, EdgeErrors>>()?;
+            (statistic, p_value)
+        }
+        Some(t) => ql_threshold(input, fit, ql, tested, t, &out.statistic, &df_total)?,
+    };
 
     if poisson_bound {
         let below = below_poisson_bound(input, ql);
@@ -1087,6 +1098,149 @@ pub fn glm_ql_ftest<T: EdgeFloat>(
         df_test: out.df_test,
         df_total: Some(df_total),
     })
+}
+
+/// The threshold branch of [`glm_ql_ftest`].
+///
+/// ### Params
+///
+/// * `input` - Test input
+/// * `fit` - The quasi-likelihood fit
+/// * `ql` - Its squeezed quantities
+/// * `tested` - Coefficients or contrast under test
+/// * `threshold` - The fold-change threshold
+/// * `lr` - Point-null likelihood ratios from [`glm_lrt`]
+/// * `df_total` - Denominator degrees of freedom
+///
+/// ### Returns
+///
+/// `(F, p_value)` per gene.
+fn ql_threshold<T: EdgeFloat>(
+    input: &GlmTestInput<'_, T>,
+    fit: &GlmFit,
+    ql: &QlSummary<'_>,
+    tested: &Tested,
+    threshold: &FTestThreshold,
+    lr: &[f64],
+    df_total: &[f64],
+) -> Result<(Vec<f64>, Vec<f64>), EdgeErrors> {
+    let resolved = resolve_tested(input, fit, tested)?;
+    let (columns, log_fc) = threshold_columns(input, fit, tested, &resolved);
+    let lfc = threshold.resolve(columns.len())?;
+
+    let n_null = input.n_coef - resolved.coef.len();
+    let design_null = drop_columns(
+        &resolved.design,
+        input.n_samples,
+        input.n_coef,
+        &resolved.coef,
+    );
+    let design_tested: Vec<f64> = (0..input.n_samples)
+        .flat_map(|sample| columns.iter().map(move |&c| (sample, c)))
+        .map(|(sample, c)| resolved.design[sample * input.n_coef + c])
+        .collect();
+
+    let scaled = ql
+        .average_ql_dispersion
+        .map(|a| input.dispersion.map(|d| d / a));
+    let dispersion = scaled.as_ref().unwrap_or(input.dispersion);
+
+    let problem = ThresholdProblem {
+        n_genes: input.n_genes,
+        n_samples: input.n_samples,
+        n_tested: columns.len(),
+        lr,
+        deviance: &fit.deviance,
+        s2_post: ql.s2_post,
+        df_total,
+        lfc: &lfc,
+        log_fc: &log_fc,
+        design_tested: &design_tested,
+        offset: Some(input.offset),
+        upshot: threshold.upshot,
+    };
+    threshold_ftest(&problem, |genes, offsets| {
+        let counts = gather_rows(input.counts, input.n_samples, genes);
+        let dispersion = dispersion.subset(genes, input.n_samples);
+        let weights = input.weights.map(|w| w.subset(genes, input.n_samples));
+        let offset = Recycled::full(offsets.to_vec(), genes.len(), input.n_samples)?;
+        Ok(glm_fit(
+            &counts,
+            genes.len(),
+            input.n_samples,
+            &design_null,
+            n_null,
+            &dispersion,
+            &offset,
+            weights.as_ref(),
+            0.0,
+        )?
+        .deviance)
+    })
+}
+
+/// Tested columns in edgeR's order and the fold changes a threshold test
+/// compares against.
+///
+/// edgeR keeps the requested coefficient order (not sorted) and pairs it with
+/// `lfc`, so that order is kept here. A contrast sits in the leading columns of
+/// the rotated design.
+///
+/// ### Params
+///
+/// * `input` - Test input
+/// * `fit` - The fit, for its unshrunk coefficients where present
+/// * `tested` - Coefficients or contrast under test
+/// * `resolved` - The resolved test
+///
+/// ### Returns
+///
+/// The tested column indices into `resolved.design`, and the log2 fold
+/// changes, row-major `n_genes * n_tested`.
+fn threshold_columns<T: EdgeFloat>(
+    input: &GlmTestInput<'_, T>,
+    fit: &GlmFit,
+    tested: &Tested,
+    resolved: &Resolved,
+) -> (Vec<usize>, Vec<f64>) {
+    let beta = fit
+        .unshrunk_coefficients
+        .as_deref()
+        .unwrap_or(&fit.coefficients);
+    let ln2 = std::f64::consts::LN_2;
+    match tested {
+        Tested::Coef(requested) => {
+            let mut columns: Vec<usize> = Vec::with_capacity(requested.len());
+            for c in requested {
+                if !columns.contains(c) {
+                    columns.push(*c);
+                }
+            }
+            let log_fc = (0..input.n_genes)
+                .flat_map(|gene| {
+                    columns
+                        .iter()
+                        .map(move |&c| beta[gene * input.n_coef + c] / ln2)
+                })
+                .collect();
+            (columns, log_fc)
+        }
+        Tested::Contrast {
+            values,
+            n_contrasts,
+        } => {
+            let log_fc = (0..input.n_genes)
+                .flat_map(|gene| {
+                    let row = &beta[gene * input.n_coef..(gene + 1) * input.n_coef];
+                    (0..*n_contrasts).map(move |k| {
+                        let col = &values[k * input.n_coef..(k + 1) * input.n_coef];
+                        row.iter().zip(col).map(|(b, c)| b * c).sum::<f64>() / ln2
+                    })
+                })
+                .collect();
+            (resolved.coef.clone(), log_fc)
+        }
+    }
 }
 
 ///////////
@@ -1146,7 +1300,7 @@ pub fn glm_treat<T: EdgeFloat>(
     }
     if lfc == 0.0 {
         return match ql {
-            Some(q) => glm_ql_ftest(input, fit, q, tested, true),
+            Some(q) => glm_ql_ftest(input, fit, q, tested, true, None),
             None => glm_lrt(input, fit, tested, None),
         };
     }
@@ -1839,8 +1993,8 @@ mod tests {
             5.944_660_235_862_634e-6,
         ];
 
-        let with_bound = glm_ql_ftest(&inp, &fit, &ql, &Tested::Coef(vec![1]), true).unwrap();
-        let without = glm_ql_ftest(&inp, &fit, &ql, &Tested::Coef(vec![1]), false).unwrap();
+        let with_bound = glm_ql_ftest(&inp, &fit, &ql, &Tested::Coef(vec![1]), true, None).unwrap();
+        let without = glm_ql_ftest(&inp, &fit, &ql, &Tested::Coef(vec![1]), false, None).unwrap();
 
         assert_eq!(with_bound.df_test, 1.0);
         let df_total = with_bound.df_total.as_ref().unwrap();
@@ -1904,7 +2058,7 @@ mod tests {
             average_ql_dispersion: Some(1.0),
         };
 
-        let out = glm_ql_ftest(&inp, &fit, &ql, &Tested::Coef(vec![1]), true).unwrap();
+        let out = glm_ql_ftest(&inp, &fit, &ql, &Tested::Coef(vec![1]), true, None).unwrap();
         let f_stat = [
             2.577_223_638_326_844_4e2,
             1.476_355_383_862_022_7e1,
@@ -1960,7 +2114,7 @@ mod tests {
             fitted: &[0.0; 48],
             average_ql_dispersion: None,
         };
-        let out = glm_ql_ftest(&inp, &fit, &ql, &Tested::Coef(vec![1]), false).unwrap();
+        let out = glm_ql_ftest(&inp, &fit, &ql, &Tested::Coef(vec![1]), false, None).unwrap();
 
         let p = [
             5.261_561_085_923_352_5e-59,
@@ -2413,7 +2567,7 @@ mod tests {
 
         let legacy = ql_legacy();
         let ql = legacy.summary();
-        let ftest = glm_ql_ftest(&inp, &fit, &ql, &tested, true).unwrap();
+        let ftest = glm_ql_ftest(&inp, &fit, &ql, &tested, true, None).unwrap();
         let treat_ql = glm_treat(
             &inp,
             &fit,
@@ -2611,7 +2765,7 @@ mod tests {
             fitted: &[0.0; 18],
             average_ql_dispersion: None,
         };
-        let err = glm_ql_ftest(&inp, &fit, &ql, &Tested::Coef(vec![1]), false).unwrap_err();
+        let err = glm_ql_ftest(&inp, &fit, &ql, &Tested::Coef(vec![1]), false, None).unwrap_err();
         assert!(matches!(err, EdgeErrors::LengthMismatch { .. }));
     }
 

@@ -656,6 +656,200 @@ write_num(
 )
 cat("factorial extras written\n")
 
+#####################################
+# Factorial extras: QL in edgeR 5.0 #
+#####################################
+
+# glmQLFTest takes a fold-change threshold from edgeR 5.0, tested by UPSHOT (the
+# default) or TREAT. The multi-coefficient call has 2^2 corners per node.
+qt_up <- glmQLFTest(fac$ql, coef = 2, lfc = 1)
+qt_tr <- glmQLFTest(fac$ql, coef = 2, lfc = 1, upshot = FALSE)
+qt_multi <- glmQLFTest(fac$ql, coef = 2:3, lfc = c(1, 0.5))
+qt_con <- glmQLFTest(fac$ql, contrast = fac_con[2, ], lfc = 0.5)
+write_num(
+  cbind(
+    upshot_F = qt_up$table$F, upshot_PValue = qt_up$table$PValue,
+    treat_F = qt_tr$table$F, treat_PValue = qt_tr$table$PValue,
+    multi_F = qt_multi$table$F, multi_PValue = qt_multi$table$PValue,
+    con_F = qt_con$table$F, con_PValue = qt_con$table$PValue
+  ),
+  "fac_ql_threshold.csv",
+  c("upshot_F", "upshot_PValue", "treat_F", "treat_PValue",
+    "multi_F", "multi_PValue", "con_F", "con_PValue")
+)
+
+# Observation weights enter the QL working weight differently from edgeR 5.0.
+# The dispersion is fixed so only the weighting is under test. Only the first
+# 880 kept genes are used: edgeR's Levenberg loop never returns on the planted
+# all-zero-group rows once the weights vary within a gene (4.10.7 and 5.0.0).
+WQL_GENES <- 880L
+if (!file.exists(file.path(DATA_DIR, "fac_ql_weights.csv"))) {
+  set.seed(20260710)
+  write_num(matrix(runif(WQL_GENES * ncol(fac$yf), 0.3, 2), WQL_GENES), "fac_ql_weights.csv")
+}
+fac_w <- read_num("fac_ql_weights.csv")
+dimnames(fac_w) <- NULL
+wsub <- seq_len(WQL_GENES)
+wql <- tightQL(
+  y = fac$yf$counts[wsub, ], design = fac_des,
+  dispersion = fac$dd$trended.dispersion[wsub], offset = fac$off, weights = fac_w,
+  AveLogCPM = fac$dd$AveLogCPM[wsub], legacy = FALSE
+)
+wqlt <- glmQLFTest(wql, coef = 2)
+put("fac_wql", "average_ql_dispersion", wql$average.ql.dispersion)
+write_num(
+  cbind(
+    deviance = wql$deviance,
+    df_residual_adj = wql$df.residual.adj,
+    deviance_adj = wql$deviance.adj,
+    s2_post = wql$s2.post,
+    F = wqlt$table$F,
+    PValue = wqlt$table$PValue
+  ),
+  "fac_ql_weighted.csv",
+  c("deviance", "df_residual_adj", "deviance_adj", "s2_post", "F", "PValue")
+)
+cat("factorial QL extras written\n")
+
+############
+# Binomial #
+############
+
+# Dataset D, "binomial". 400 regions by 12 samples, three groups of four crossed
+# with two batches, beta-binomial counts. Coverage spans 3 to 400 so both the
+# exact small-count moments and the Poisson approximation are hit. The group-only
+# design takes the one-way path, the additive one goes through IWLS.
+#
+# Rows 391 to 395 are planted: no successes, no failures, two uncovered samples,
+# coverage of one everywhere, and a near-saturated region.
+make_binomial <- function() {
+  set.seed(20260711)
+  ng <- 400L
+  grp <- factor(rep(c("a", "b", "c"), each = 4))
+  bat <- factor(rep(1:2, 6))
+  cover_mu <- exp(runif(ng, log(3), log(400)))
+  base <- rnorm(ng, 0, 1.5)
+  eff <- matrix(0, ng, 3)
+  de <- sample(ng, 80)
+  eff[de, 2] <- rnorm(80, 0, 2)
+  eff[de, 3] <- rnorm(80, 0, 1)
+  batch <- rnorm(ng, 0, 0.3)
+  y <- z <- matrix(0L, ng, 12)
+  for (j in 1:12) {
+    n <- rnbinom(ng, mu = cover_mu, size = 5)
+    p <- plogis(base + eff[, as.integer(grp[j])] + batch * (bat[j] == "2"))
+    pb <- rbeta(ng, p * 20, (1 - p) * 20)
+    y[, j] <- rbinom(ng, n, pb)
+    z[, j] <- n - y[, j]
+  }
+  y[391, ] <- 0L
+  z[391, ] <- 5L + 0:11
+  y[392, ] <- 7L + 0:11
+  z[392, ] <- 0L
+  y[393, 1:2] <- 0L
+  z[393, 1:2] <- 0L
+  y[394, ] <- rep(0:1, 6)
+  z[394, ] <- 1L - y[394, ]
+  y[395, ] <- 300L
+  z[395, ] <- c(0L, 1L, 0L, 0L, 2L, 0L, 0L, 1L, 0L, 0L, 0L, 1L)
+  list(y = y, z = z, grp = grp, bat = bat)
+}
+
+if (!file.exists(file.path(DATA_DIR, "bin_successes.csv"))) {
+  b <- make_binomial()
+  write_int(b$y, "bin_successes.csv")
+  write_int(b$z, "bin_failures.csv")
+  d <- model.matrix(~ b$grp + b$bat)
+  colnames(d) <- c("Int", "b", "c", "bat2")
+  write_num(d, "bin_design.csv")
+  dg <- model.matrix(~ b$grp)
+  colnames(dg) <- c("Int", "b", "c")
+  write_num(dg, "bin_design_grp.csv")
+  set.seed(20260712)
+  write_num(matrix(rnorm(12, 0, 0.5), 1), "bin_offset.csv")
+  cat("wrote binomial inputs\n")
+}
+
+bin_y <- read_int("bin_successes.csv")
+bin_z <- read_int("bin_failures.csv")
+bin_des <- read_num("bin_design.csv")
+bin_des_grp <- read_num("bin_design_grp.csv")
+bin_off <- drop(read_num("bin_offset.csv"))
+dimnames(bin_y) <- dimnames(bin_z) <- NULL
+
+bf_grp <- binFit(bin_y, bin_z, design = bin_des_grp)
+bf_add <- binFit(bin_y, bin_z, design = bin_des)
+bf_off <- binFit(bin_y, bin_z, design = bin_des_grp, offset = bin_off, prior.count = 0)
+put("bin", "fit_grp_method_oneway", as.integer(bf_grp$method == "oneway"))
+write_num(
+  cbind(bf_grp$coefficients, bf_grp$unshrunk.coefficients, bf_grp$deviance),
+  "bin_fit_grp.csv",
+  c(paste0("coef", 1:3), paste0("unshrunk", 1:3), "deviance")
+)
+write_num(
+  cbind(bf_add$coefficients, bf_add$unshrunk.coefficients, bf_add$deviance),
+  "bin_fit_add.csv",
+  c(paste0("coef", 1:4), paste0("unshrunk", 1:4), "deviance")
+)
+write_num(
+  cbind(bf_off$coefficients, bf_off$deviance),
+  "bin_fit_offset.csv",
+  c(paste0("coef", 1:3), "deviance")
+)
+
+bq <- binQLFit(bin_y, bin_z, design = bin_des)
+put("bin", "ql_average_ql_dispersion", bq$average.ql.dispersion)
+put("bin", "ql_df_prior_len", length(bq$df.prior))
+put("bin", "ql_s2_prior_len", length(bq$s2.prior))
+write_num(
+  cbind(
+    ave_log_cpm = bq$AveLogCPM,
+    deviance = bq$deviance,
+    df_residual_adj = bq$df.residual.adj,
+    deviance_adj = bq$deviance.adj,
+    s2_prior = rep_len(bq$s2.prior, nrow(bin_y)),
+    df_prior = rep_len(bq$df.prior, nrow(bin_y)),
+    s2_post = bq$s2.post
+  ),
+  "bin_ql.csv",
+  c("ave_log_cpm", "deviance", "df_residual_adj", "deviance_adj", "s2_prior",
+    "df_prior", "s2_post")
+)
+
+bt <- binQLFTest(bq, coef = 2)
+bt_up <- binQLFTest(bq, coef = 2, lor = 1)
+bt_tr <- binQLFTest(bq, coef = 2, lor = 1, upshot = FALSE)
+bt_multi <- binQLFTest(bq, coef = 2:3, lor = c(1, 0.5))
+bt_con <- binQLFTest(bq, contrast = c(0, 1, -1, 0))
+bt_con_lor <- binQLFTest(bq, contrast = c(0, 1, -1, 0), lor = 0.5)
+write_num(
+  cbind(
+    logOR = bt$table$logOR, F = bt$table$F, PValue = bt$table$PValue,
+    df_total = bt$df.total,
+    upshot_F = bt_up$table$F, upshot_PValue = bt_up$table$PValue,
+    treat_F = bt_tr$table$F, treat_PValue = bt_tr$table$PValue,
+    multi_F = bt_multi$table$F, multi_PValue = bt_multi$table$PValue,
+    con_logOR = bt_con$table$logOR, con_F = bt_con$table$F,
+    con_PValue = bt_con$table$PValue,
+    con_lor_F = bt_con_lor$table$F, con_lor_PValue = bt_con_lor$table$PValue
+  ),
+  "bin_ql_test.csv",
+  c("logOR", "F", "PValue", "df_total", "upshot_F", "upshot_PValue",
+    "treat_F", "treat_PValue", "multi_F", "multi_PValue",
+    "con_logOR", "con_F", "con_PValue", "con_lor_F", "con_lor_PValue")
+)
+
+# The one-way fit carries the QL step too: the leverages come from a design the
+# IWLS path never sees.
+bq_grp <- binQLFit(bin_y, bin_z, design = bin_des_grp)
+bt_grp <- binQLFTest(bq_grp, coef = 2:3)
+write_num(
+  cbind(s2_post = bq_grp$s2.post, F = bt_grp$table$F, PValue = bt_grp$table$PValue),
+  "bin_ql_grp.csv",
+  c("s2_post", "F", "PValue")
+)
+cat("binomial written\n")
+
 #############################################
 # Poisson extras: legacy QL and the bound   #
 #############################################

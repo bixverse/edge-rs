@@ -31,6 +31,7 @@
 
 #![warn(missing_docs)]
 
+pub mod binomial;
 pub mod core;
 pub mod dispersion;
 pub mod errors;

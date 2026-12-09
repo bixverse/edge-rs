@@ -299,7 +299,7 @@ fn main() {
     };
     time("qlf", || {
         black_box(
-            glm_ql_ftest(&input, &base, &summary, &Tested::Coef(vec![1]), false)
+            glm_ql_ftest(&input, &base, &summary, &Tested::Coef(vec![1]), false, None)
                 .expect("glm_ql_ftest failed"),
         );
     });

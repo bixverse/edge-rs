@@ -20,6 +20,7 @@ use common::{Tol, assert_close, assert_close_scalar};
 
 use edge_rs::glm::ql_fit::{QlFitParams, glm_ql_fit};
 use edge_rs::glm::test::{GlmTestInput, Tested, TreatNull, glm_lrt, glm_ql_ftest, glm_treat};
+use edge_rs::glm::threshold::FTestThreshold;
 use edge_rs::prelude::Recycled;
 
 ////////////////
@@ -57,6 +58,20 @@ const TOL_F: Tol = Tol::new(1e-5, 1e-4);
 
 /// P-values on the natural scale. Needs `1.6e-4`.
 const TOL_P_VALUE: Tol = Tol::new(1e-3, 1e-300);
+
+/// Everything on the weighted fit. Varying observation weights slow the
+/// Levenberg damping, so the deviance stops further from its optimum and the
+/// adjusted quantities inherit that. Needs `1.4e-4`, bound by `deviance_adj`.
+const TOL_WEIGHTED: Tol = Tol::new(5e-4, 1e-9);
+
+/// F statistics on the weighted fit and under a two-coefficient threshold,
+/// where every corner is its own refit. Needs `8.6e-5` beyond the `1e-4`
+/// absolute floor.
+const TOL_REFIT_F: Tol = Tol::new(2e-4, 1e-4);
+
+/// P-values on the weighted fit. The F error above lands on genes with small
+/// p-values and large denominator degrees of freedom. Needs `2.4e-3`.
+const TOL_WEIGHTED_P_VALUE: Tol = Tol::new(5e-3, 1e-300);
 
 /// P-values as `log(p)`. Needs `0` beyond a `1e-3` absolute floor (covers `p`
 /// near one).
@@ -318,7 +333,7 @@ fn test_glm_ql_ftest_matches_edger() {
             log_cpm: Some(&l.ave_log_cpm),
         };
 
-        let got = glm_ql_ftest(&input, &base, &ql, &Tested::Coef(vec![1]), false)
+        let got = glm_ql_ftest(&input, &base, &ql, &Tested::Coef(vec![1]), false, None)
             .expect("glm_ql_ftest failed");
 
         assert_close(
@@ -420,6 +435,150 @@ fn test_glm_treat_on_a_ql_fit_matches_edger() {
             &format!("fac/treat_{column}"),
         );
     }
+}
+
+#[test]
+fn test_glm_ql_ftest_threshold_matches_edger() {
+    // edgeR 5.0's `glmQLFTest(lfc = )`, by UPSHOT and by TREAT, on one
+    // coefficient, two at once and a contrast.
+    let l = load(&DATASETS[0]);
+    let want = common::table("fac_ql_threshold.csv");
+    let (contrasts, _, n_coef) = common::matrix("fac_contrasts.csv");
+
+    let fit = glm_ql_fit(
+        &l.counts,
+        l.n_genes,
+        l.n_samples,
+        &l.design,
+        l.n_coef,
+        None,
+        &l.offset,
+        None,
+        &l.ave_log_cpm,
+        None,
+    )
+    .expect("glm_ql_fit failed");
+    let base = fit.as_glm_fit();
+    let ql = fit.ql_summary();
+    let input = GlmTestInput {
+        counts: &l.counts,
+        n_genes: l.n_genes,
+        n_samples: l.n_samples,
+        design: &l.design,
+        n_coef: l.n_coef,
+        dispersion: &fit.dispersion,
+        offset: &l.offset,
+        weights: None,
+        log_cpm: Some(&l.ave_log_cpm),
+    };
+
+    let second = Tested::Contrast {
+        values: contrasts[n_coef..2 * n_coef].to_vec(),
+        n_contrasts: 1,
+    };
+    for (tested, lfc, upshot, label) in [
+        (Tested::Coef(vec![1]), vec![1.0], true, "upshot"),
+        (Tested::Coef(vec![1]), vec![1.0], false, "treat"),
+        (Tested::Coef(vec![1, 2]), vec![1.0, 0.5], true, "multi"),
+        (second, vec![0.5], true, "con"),
+    ] {
+        let threshold = FTestThreshold::new(lfc, upshot);
+        let got = glm_ql_ftest(&input, &base, &ql, &tested, true, Some(&threshold))
+            .expect("glm_ql_ftest failed");
+        assert_close(
+            &got.statistic,
+            want.column(&format!("{label}_F")),
+            TOL_REFIT_F,
+            &format!("fac/ql_threshold_{label}_F"),
+        );
+        assert_close(
+            &got.p_value,
+            want.column(&format!("{label}_PValue")),
+            TOL_P_VALUE,
+            &format!("fac/ql_threshold_{label}_PValue"),
+        );
+    }
+}
+
+#[test]
+fn test_weighted_glm_ql_fit_matches_edger() {
+    // Observation weights scale the QL working weight as prior weights from
+    // edgeR 5.0, not the dispersion. The fixture covers the first genes only:
+    // edgeR never returns on the planted all-zero-group rows under varying
+    // weights.
+    let l = load(&DATASETS[0]);
+    let want = common::table("fac_ql_weighted.csv");
+    let (w, n_genes, n_samples) = common::matrix("fac_ql_weights.csv");
+    let weights = Recycled::full(w, n_genes, n_samples).expect("weights shape");
+    let counts = &l.counts[..n_genes * n_samples];
+    let dispersion = Recycled::by_gene(l.trended[..n_genes].to_vec());
+    let ave_log_cpm = &l.ave_log_cpm[..n_genes];
+
+    let fit = glm_ql_fit(
+        counts,
+        n_genes,
+        n_samples,
+        &l.design,
+        l.n_coef,
+        Some(&dispersion),
+        &l.offset,
+        Some(&weights),
+        ave_log_cpm,
+        None,
+    )
+    .expect("glm_ql_fit failed");
+    assert_close(
+        &fit.deviance,
+        want.column("deviance"),
+        TOL_WEIGHTED,
+        "fac/wql_deviance",
+    );
+    assert_close(
+        fit.df_residual_adj.as_deref().expect("current pipeline"),
+        want.column("df_residual_adj"),
+        TOL_WEIGHTED,
+        "fac/wql_df_residual_adj",
+    );
+    assert_close(
+        fit.deviance_adj.as_deref().expect("current pipeline"),
+        want.column("deviance_adj"),
+        TOL_WEIGHTED,
+        "fac/wql_deviance_adj",
+    );
+    assert_close(
+        &fit.s2_post,
+        want.column("s2_post"),
+        TOL_WEIGHTED,
+        "fac/wql_s2_post",
+    );
+
+    let input = GlmTestInput {
+        counts,
+        n_genes,
+        n_samples,
+        design: &l.design,
+        n_coef: l.n_coef,
+        dispersion: &fit.dispersion,
+        offset: &l.offset,
+        weights: Some(&weights),
+        log_cpm: Some(ave_log_cpm),
+    };
+    let got = glm_ql_ftest(
+        &input,
+        &fit.as_glm_fit(),
+        &fit.ql_summary(),
+        &Tested::Coef(vec![1]),
+        true,
+        None,
+    )
+    .expect("glm_ql_ftest failed");
+    assert_close(&got.statistic, want.column("F"), TOL_REFIT_F, "fac/wql_F");
+    assert_close(
+        &got.p_value,
+        want.column("PValue"),
+        TOL_WEIGHTED_P_VALUE,
+        "fac/wql_PValue",
+    );
 }
 
 /////////////////////////
@@ -548,9 +707,9 @@ fn test_poisson_bound_moves_p_values_only_on_the_legacy_pipeline() {
         log_cpm: Some(&l.ave_log_cpm),
     };
 
-    let bounded = glm_ql_ftest(&input, &base, &ql, &Tested::Coef(vec![1]), true)
+    let bounded = glm_ql_ftest(&input, &base, &ql, &Tested::Coef(vec![1]), true, None)
         .expect("glm_ql_ftest failed");
-    let unbounded = glm_ql_ftest(&input, &base, &ql, &Tested::Coef(vec![1]), false)
+    let unbounded = glm_ql_ftest(&input, &base, &ql, &Tested::Coef(vec![1]), false, None)
         .expect("glm_ql_ftest failed");
 
     assert_close(
@@ -618,6 +777,7 @@ fn test_poisson_bound_moves_p_values_only_on_the_legacy_pipeline() {
         &ql_current,
         &Tested::Coef(vec![1]),
         true,
+        None,
     )
     .expect("glm_ql_ftest failed");
     let off = glm_ql_ftest(
@@ -626,6 +786,7 @@ fn test_poisson_bound_moves_p_values_only_on_the_legacy_pipeline() {
         &ql_current,
         &Tested::Coef(vec![1]),
         false,
+        None,
     )
     .expect("glm_ql_ftest failed");
     let moved_current = (0..l.n_genes)
