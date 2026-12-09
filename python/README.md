@@ -150,7 +150,7 @@ Not exposed yet: the exact test, `glmFit`/`glmLRT`/`glmTreat` and
 
 ## How close to R?
 
-The crate is gated against edgeR 4.10.7, limma 3.68.5 and nebula 1.5.9 on
+The crate is gated against edgeR 5.0.0, limma 4.0.0 and nebula 1.5.9 on
 committed fixtures, and the Python tests run the same fixtures through the
 bindings. The bulk vignette reruns the edgeR QL F1000 workflow on GSE60450 and
 matches R on every number it shows. The GPU path is checked against the CPU

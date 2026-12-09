@@ -7,17 +7,19 @@
 
 ## Description
 
-Negative binomial differential expression for bulk and single-cell RNA-seq. This
-is the edgeR numerical stack in Rust: normalisation, Cox-Reid dispersion
-estimation, the Levenberg-damped NB GLM, quasi-likelihood weights, the exact
-test and `diffSpliceDGE`. On top of that sits the limma linear model stack
-(`squeezeVar`, the F-distribution fits, lowess and locfit smoothing, `voom`,
-`lmFit`, `contrasts.fit`, `eBayes`, `topTable`, `removeBatchEffect`) and
-NEBULA, a negative binomial gamma mixed model for single cell.
+Differential expression for bulk and single-cell RNA-seq in pure Rust. Three
+stacks, each gated against its R original:
 
-No R runtime and no BLAS to hunt down. CPU by default, with an optional GPU path
-for NEBULA. Python bindings ship on PyPI as
-[`edge-rs`](https://pypi.org/project/edge-rs/); see [Python](#python).
+- **edgeR 5.0**: TMM and friends, Cox-Reid dispersions, the NB GLM, the
+  quasi-likelihood pipeline with fold-change thresholds, the exact test,
+  binomial QL for proportions (`binQLFit`, `binQLFTest`) and `diffSplice`.
+- **limma 4.0**: `voom`, `lmFit`, `contrasts.fit`, `eBayes`, `topTable`,
+  `removeBatchEffect`.
+- **NEBULA**: negative binomial gamma mixed models for single cell, with an
+  optional GPU path.
+
+No R runtime and no BLAS to hunt down. Python bindings ship on PyPI as
+[`edge-rs`](https://pypi.org/project/edge-rs/).
 
 ## Install
 
@@ -25,28 +27,16 @@ for NEBULA. Python bindings ship on PyPI as
 cargo add edge-rs
 ```
 
-SIMD dispatch happens at runtime, so a stock build already picks up NEON on
-aarch64 and AVX2 on x86. The 512-bit kernels are the exception: they are gated
-at compile time and need
-
-```sh
-RUSTFLAGS="-C target-cpu=x86-64-v4" cargo build --release
-```
-
-A bare `+avx512f` is not enough, since `wide` only ships its real 512-bit types
-under the full feature set.
+SIMD dispatch happens at runtime (NEON, AVX2). The AVX-512 kernels are gated at
+compile time and need `RUSTFLAGS="-C target-cpu=x86-64-v4"`; a bare `+avx512f`
+is not enough.
 
 ## Python
 
 [![PyPI](https://img.shields.io/pypi/v/edge-rs.svg)](https://pypi.org/project/edge-rs/)
 
-Built from `python/` with PyO3, versioned on its own. Two ways in:
-
-- **Bulk and pseudobulk**: the edgeR quasi-likelihood and limma-voom stacks.
-  NumPy counts in, polars frames out, every function named after the R function
-  it reproduces.
-- **Single cell**: NEBULA straight on an `AnnData`, cells x genes as scanpy
-  keeps them, with a pandas frame back because that is what scverse expects.
+Built from `python/` with PyO3, versioned on its own. Bulk and pseudobulk take
+NumPy counts and return polars frames; NEBULA runs straight on an `AnnData`.
 
 ```sh
 uv pip install edge-rs              # bulk
@@ -65,19 +55,9 @@ res = edge_rs.nebula(adata, "donor", "~ condition", genes=hvgs)
 res = edge_rs.nebula(adata, "donor", "~ condition", genes=hvgs, device="gpu")
 ```
 
-The step functions are there too (`filter_by_expr`, `calc_norm_factors`,
-`glm_ql_fit`, `voom_lm_fit`, `ebayes`, `top_table` and friends), plus an
-optional `DgeList` that keeps library sizes through a gene filter. Pseudobulk
-from [bixverse](https://gregorlueg.github.io/bixverse-rs/) goes in as
-`pb.counts.T`.
-
-`nebula` reads the layer's CSR in place and transposes one gene block at a
-time, so memory on top of the counts stays at one block. The wheels carry the
-GPU path below; `edge_rs.gpu_available()` says whether the machine has an
-adapter. The exact test and the plain NB GLM are not exposed yet.
-
-Docs, API reference and vignettes: <https://bixverse.github.io/edge-rs/>.
-Changes: [python/CHANGELOG.md](python/CHANGELOG.md).
+The step functions are there too (`filter_by_expr`, `glm_ql_fit`,
+`glm_ql_ftest`, `bin_ql_fit`, `voom_lm_fit`, `ebayes` and friends). Docs and
+vignettes: <https://bixverse.github.io/edge-rs/>.
 
 ## Quick start
 
@@ -153,18 +133,17 @@ let top = top_tags(
 )?;
 ```
 
-Swap `glm_fit` for `glm_ql_fit` and `glm_lrt` for `glm_ql_ftest` to get the
-quasi-likelihood pipeline instead. `exact_test` covers the pre-GLM two-group
-path, and `nebula` the single-cell one. Counts already in CSR? Hand them to
-`nebula_sparse` and skip the densification.
+Swap `glm_fit` for `glm_ql_fit` and `glm_lrt` for `glm_ql_ftest` for the
+quasi-likelihood pipeline, and pass an `FTestThreshold` to test against a fold
+change. Paired counts such as methylation go to `binomial::bin_ql_fit`, exon
+counts to `splicing_ql::diff_splice_ql`, single cell to `nebula_sparse`.
 
 ### NEBULA on the GPU
 
-NEBULA spends its time in stage two, the search over the two variance
-components, where every evaluation is a penalised fit over every cell. The
-`gpu` feature adds `nebula_sparse_gpu`, which runs those fits on the device via
-[CubeCL](https://github.com/tracel-ai/cubecl) and wgpu (Metal, Vulkan, DX12).
-Same inputs, same `NebulaFit` out as `nebula_sparse`.
+The `gpu` feature adds `nebula_sparse_gpu`, which runs NEBULA's stage two
+(every evaluation a penalised fit over every cell) via
+[CubeCL](https://github.com/tracel-ai/cubecl) and wgpu. Same inputs, same
+`NebulaFit` out as `nebula_sparse`.
 
 ```toml
 edge-rs = { version = "0.5", features = ["gpu"] }
@@ -183,21 +162,15 @@ let fit = nebula_sparse_gpu(
 )?;
 ```
 
-wgpu has no `f64`, so the device fits in `f32` and the host finishes every fit
-in `f64`. It's gated against the same R fixtures as the CPU path, at a looser
-tolerance. Designs up to eight columns; no `reml`.
-
-How much faster? Forced NEBULA-HL, 500 genes, 20 subjects, against the
-10-thread CPU path on an M1 Max: 7.5x at 100000 cells, 4x to 6x at 20000 to
-50000, 3.4x with eight coefficients, where every launch waits out one fit's
-serial walk over the cells. Under the default NEBULA-LN most genes never reach
-stage two, and on the bench data the GPU bought nothing.
+The device fits in `f32` and the host finishes in `f64`. Designs up to eight
+columns; no `reml`. Forced NEBULA-HL on an M1 Max runs 4x to 7.5x faster than
+the 10-thread CPU path at 20000 to 100000 cells. Under the default NEBULA-LN
+most genes never reach stage two and the GPU buys nothing.
 
 ### limma-voom
 
-The other bulk route: transform the counts, fit a linear model against precision
-weights, moderate the variances, rank. `MArrayLm` is limma's `MArrayLM`, one
-object that each stage consumes and hands back with more on it.
+`MArrayLm` is limma's `MArrayLM`: each stage consumes it and hands it back with
+more on it.
 
 ```rust
 use edge_rs::limma::contrasts::{contrasts_fit, make_contrasts};
@@ -234,53 +207,26 @@ let top = top_table(&fit, 0, Some(TopTableParams {
 }))?;
 ```
 
-Prefer limma-trend? Skip `voom_lmfit`: put log-CPM from `cpm(.., log = true, ..)`
-straight into `lm_fit`, hand `MArrayLm::from_lm_fit` the row means as `amean`,
-and moderate with `EBayesTrend::Amean`. Cheaper, and what limma recommends when
-the library sizes are not too variable. `robust: true` goes with either route
-and Winsorises the prior so a handful of outlier genes cannot drag the prior
-degrees of freedom down.
+For limma-trend, skip `voom_lmfit` and put log-CPM straight into `lm_fit`.
+`top_table_f` ranks on the moderated F. `remove_batch_effect` is for plotting
+only: for testing, put the batch in the design.
 
-Batch effects messing up a PCA or heatmap? `remove_batch_effect` is limma's
-`removeBatchEffect`: up to two batch factors plus numeric covariates, with the
-design protecting the biology and precision weights if you have them. It's for
-plotting only. For testing, put the batch in the design.
-
-`ebayes` also fills in the moderated F across contrasts whenever the design is
-full rank, and `top_table_f` ranks on it. Building the contrast matrix yourself
-rather than through `make_contrasts`? `contrasts_fit` wants it column-major,
-`n_coef` by `n_contrasts`.
-
-Fits and containers are generic over `EdgeFloat`, so single-cell counts can be
-held as `f32` and halve the memory. Likelihoods, Cox-Reid determinants, the
-optimisers and every p-value run in `f64` regardless: an NB deviance is a
-difference of large logs and loses edgeR parity in `f32` long before it saves
-anything.
+Containers are generic over `EdgeFloat`, so single-cell counts can sit in `f32`.
+Likelihoods, determinants, optimisers and p-values always run in `f64`.
 
 ## What is not in here
 
-Still not a general limma port. The linear model chain is complete through
-`topTable`, but `treat` and `topTreat` are absent, and so is limma's
-`decideTests`: only the F statistic `eBayes` needs is ported, not the
-step-down classification around it. `voom_lmfit` takes no `block` or
-`correlation`, though `duplicate_correlation` and `array_weights` are both
-there to be called on their own. No `mrlm`, no `vooma`, no
-`voomWithQualityWeights`. `make_contrasts` reads a linear expression over the
-design column names rather than evaluating arbitrary R.
-
-No visualisations and no pathway enrichment. On the single-cell side, NEBULA is
-`NBGMM` only: `PMM` needs Poisson-gamma kernels this crate does not have, and
-`NBLMM` has no golden to validate against.
+Not a general limma port: no `treat`, `topTreat`, limma's `decideTests`,
+`mrlm`, `vooma` or `voomWithQualityWeights`, and `voom_lmfit` takes no `block`.
+No prior weights in the binomial fits. No plots, no enrichment. NEBULA is
+`NBGMM` only.
 
 ## Parity
 
-The end-to-end suites gate against committed CSV fixtures generated by
-`tests/r/generate_fixtures.R` against R `4.6.1` with edgeR `4.10.7`, limma
-`3.68.5`, statmod `1.5.2` and nebula `1.5.9`. CI never runs the R; the fixtures
-are in the repository and the Rust reads them.
-
-Tolerances are measured rather than guessed. Every one carries the worst error
-actually observed, and the test harness prints that table on demand:
+The end-to-end suites gate against committed CSV fixtures from
+`tests/r/generate_fixtures.R`, run under R 4.6.1 with edgeR 5.0.0, limma
+4.0.0, statmod 1.5.2 and nebula 1.5.9. CI never runs the R. Every tolerance
+records the worst error actually measured:
 
 ```sh
 EDGE_RS_TOL_REPORT=1 cargo test --release --test 'e2e_*' -- --nocapture
@@ -288,22 +234,31 @@ EDGE_RS_TOL_REPORT=1 cargo test --release --test 'e2e_*' -- --nocapture
 
 ## Deviations
 
-The port's working reference was
-[edgePython](https://github.com/pachterlab/edgePython), itself a port of edgeR,
-limma and nebula. Where it disagreed with the R and C++ it came from, upstream
-won: edgeR and limma are what users compare against, and their output is what
-the test suite gates on. NEBULA is ported from the nebula package's own C++
-rather than from the Python.
+The working reference was [edgePython](https://github.com/pachterlab/edgePython),
+but edgeR, limma and nebula win wherever it disagrees with them. NEBULA is
+ported from the nebula C++. In a handful of places edgeR or limma are
+themselves wrong, verified in the installed package, and this crate does not
+copy the bug. Each case, with the upstream line and the test that guards it, is
+in [docs/UPSTREAM_DEVIATIONS.md](docs/UPSTREAM_DEVIATIONS.md).
 
-Rarer, and worth stating plainly: a handful of places where edgeR or limma are
-themselves wrong, each verified by reproducing the fault in the installed
-package. Reproducing a bug faithfully is not parity worth having.
+## References
 
-Both sets are written up in [docs/UPSTREAM_DEVIATIONS.md](docs/UPSTREAM_DEVIATIONS.md),
-with the upstream file and line, what this crate does instead, and a test that
-would fail if the behaviour drifted back. The edgePython entries were read
-against version 0.5.1, commit `4be67c8`, and any of them may well have been
-fixed upstream since.
+Using edge-rs? Cite the methods it implements.
+
+- edgeR: Chen, Chen, Lun, Baldoni and Smyth, *Nucleic Acids Research* 53,
+  gkaf018, 2025
+- NB dispersion and exact test: Robinson and Smyth, *Biostatistics* 9(2), 2008
+- TMM: Robinson and Oshlack, *Genome Biology*, 2010
+- NB GLM and Cox-Reid: McCarthy, Chen and Smyth, *Nucleic Acids Research*
+  40(10), 2012
+- QL F-test: Lund, Nettleton, McCarthy and Smyth, *SAGMB* 11(5), 2012
+- QL pipeline and `diffSplice`: Chen, Lun and Smyth, *F1000Research* 5:1438, 2016
+- TREAT: McCarthy and Smyth, *Bioinformatics* 25(6), 2009
+- limma: Ritchie et al., *Nucleic Acids Research* 43(7), e47, 2015
+- Empirical Bayes: Smyth, *SAGMB* 3(1), 2004; robust: Phipson et al., *Annals
+  of Applied Statistics*, 2016
+- voom: Law et al., *Genome Biology*, 2014
+- NEBULA: He et al., *Communications Biology* 4, 629, 2021
 
 ## Licence
 
