@@ -1,8 +1,9 @@
 //! `filterByExpr`: dropping genes with too little expression to model.
 //!
 //! A gene is kept when it reaches a CPM equivalent to `min_count` in the
-//! median-sized library in at least as many samples as the smallest group has,
-//! and its total count reaches `min_total_count`.
+//! median-sized library in at least as many samples as the smallest group has
+//! (damped past `large_n`, capped at `max_n_samples`), and its total count
+//! reaches `min_total_count`.
 
 use rayon::prelude::*;
 use rustc_hash::FxHashMap;
@@ -26,6 +27,17 @@ const CUTOFF_TOLERANCE: f64 = 1e-14;
 // FilterParams //
 //////////////////
 
+/// edgeR's named `filterByExpr` settings (edgeR >= 5.0).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FilterPreset {
+    /// The historical defaults, and still edgeR's default.
+    Stringent,
+    /// Lower count cutoffs and an earlier sample cap.
+    Moderate,
+    /// Minimal filtering, for pipelines that cope with small counts.
+    Lenient,
+}
+
 /// Tuning knobs for [`filter_by_expr`].
 #[derive(Clone, Copy, Debug)]
 pub struct FilterParams {
@@ -41,6 +53,12 @@ pub struct FilterParams {
     /// Beyond `large_n` the sample requirement grows at this rate, not
     /// linearly.
     pub min_prop: f64,
+    /// Cap on the sample requirement, so a gene expressed in this many samples
+    /// is kept however large the groups are.
+    pub max_n_samples: f64,
+    /// Minimum effective group size. `None` derives it from `group` or
+    /// `design`.
+    pub min_sample_size: Option<f64>,
 }
 
 impl FilterParams {
@@ -54,29 +72,53 @@ impl FilterParams {
     /// * `min_total_count` - Total count across all samples
     /// * `large_n` - Group size past which the requirement is damped
     /// * `min_prop` - Damping fraction beyond `large_n`, in `[0, 1]`
+    /// * `max_n_samples` - Cap on the sample requirement
+    /// * `min_sample_size` - Minimum effective group size, or `None` to derive it
     ///
     /// ### Returns
     ///
     /// The parameter set.
-    pub fn new(min_count: f64, min_total_count: f64, large_n: f64, min_prop: f64) -> Self {
+    pub fn new(
+        min_count: f64,
+        min_total_count: f64,
+        large_n: f64,
+        min_prop: f64,
+        max_n_samples: f64,
+        min_sample_size: Option<f64>,
+    ) -> Self {
         Self {
             min_count,
             min_total_count,
             large_n,
             min_prop,
+            max_n_samples,
+            min_sample_size,
         }
+    }
+
+    /// One of edgeR's named settings.
+    ///
+    /// ### Params
+    ///
+    /// * `preset` - Which setting
+    ///
+    /// ### Returns
+    ///
+    /// The parameter set, with the minimum group size left to be derived.
+    pub fn preset(preset: FilterPreset) -> Self {
+        let (min_count, min_total_count, large_n, min_prop, max_n_samples) = match preset {
+            FilterPreset::Stringent => (10.0, 15.0, 10.0, 0.7, 40.0),
+            FilterPreset::Moderate => (6.0, 10.0, 4.0, 0.5, 20.0),
+            FilterPreset::Lenient => (1.0, 6.0, 2.0, 0.5, 10.0),
+        };
+        Self::new(min_count, min_total_count, large_n, min_prop, max_n_samples, None)
     }
 }
 
 impl Default for FilterParams {
-    /// edgeR's defaults.
+    /// edgeR's defaults, the stringent preset.
     fn default() -> Self {
-        Self {
-            min_count: 10.0,
-            min_total_count: 15.0,
-            large_n: 10.0,
-            min_prop: 0.7,
-        }
+        Self::preset(FilterPreset::Stringent)
     }
 }
 
@@ -97,6 +139,7 @@ fn check_params(params: &FilterParams) -> Result<(), EdgeErrors> {
         ("min_count", params.min_count),
         ("min_total_count", params.min_total_count),
         ("large_n", params.large_n),
+        ("min_sample_size", params.min_sample_size.unwrap_or(0.0)),
     ] {
         if !value.is_finite() || value < 0.0 {
             return Err(EdgeErrors::InvalidArgument(format!(
@@ -108,6 +151,13 @@ fn check_params(params: &FilterParams) -> Result<(), EdgeErrors> {
         return Err(EdgeErrors::InvalidArgument(format!(
             "min_prop must lie in [0, 1], got {}",
             params.min_prop
+        )));
+    }
+    // Infinity is a valid "no cap".
+    if params.max_n_samples.is_nan() || params.max_n_samples < 0.0 {
+        return Err(EdgeErrors::InvalidArgument(format!(
+            "max_n_samples must be non-negative, got {}",
+            params.max_n_samples
         )));
     }
     Ok(())
@@ -279,10 +329,14 @@ pub fn filter_by_expr<T: EdgeFloat>(
         None => column_sums(counts, n_samples),
     };
 
-    let mut min_sample_size = resolve_min_sample_size(n_samples, group, design)?;
+    let mut min_sample_size = match params.min_sample_size {
+        Some(m) => m,
+        None => resolve_min_sample_size(n_samples, group, design)?,
+    };
     if min_sample_size > params.large_n {
         min_sample_size = params.large_n + (min_sample_size - params.large_n) * params.min_prop;
     }
+    min_sample_size = min_sample_size.min(params.max_n_samples);
 
     // Median library, so one enormous sample does not drag the cutoff up.
     let median_lib_size = quantile_type7(&lib_size, 0.5)?;
@@ -419,7 +473,7 @@ mod tests {
     /// `cat(filterByExpr(y, group = g, min.count = 1, min.total.count = 5))`
     #[test]
     fn test_filter_honours_the_parameters() {
-        let params = FilterParams::new(1.0, 5.0, 10.0, 0.7);
+        let params = FilterParams::new(1.0, 5.0, 10.0, 0.7, 40.0, None);
         let keep = filter_by_expr(&COUNTS, 8, 6, None, Some(&GROUP), None, Some(params)).unwrap();
         assert_eq!(keep, vec![false, true, true, true, true, true, true, true]);
     }
@@ -478,12 +532,12 @@ mod tests {
             *v = 999.0;
         }
 
-        let params = FilterParams::new(0.5, 5.0, 10.0, 0.7);
+        let params = FilterParams::new(0.5, 5.0, 10.0, 0.7, 40.0, None);
         let keep = filter_by_expr(&counts, 2, 16, None, None, None, Some(params)).unwrap();
         assert_eq!(keep, vec![true, true]);
 
         // Without the damping the first gene would need all 16 samples.
-        let undamped = FilterParams::new(0.5, 5.0, 16.0, 0.7);
+        let undamped = FilterParams::new(0.5, 5.0, 16.0, 0.7, 40.0, None);
         let keep = filter_by_expr(&counts, 2, 16, None, None, None, Some(undamped)).unwrap();
         assert_eq!(keep, vec![false, true]);
     }
@@ -582,12 +636,69 @@ mod tests {
 
     #[test]
     fn test_rejects_bad_parameters() {
-        let bad = FilterParams::new(-1.0, 15.0, 10.0, 0.7);
+        let bad = FilterParams::new(-1.0, 15.0, 10.0, 0.7, 40.0, None);
         let err = filter_by_expr(&COUNTS, 8, 6, None, None, None, Some(bad)).unwrap_err();
         assert!(matches!(err, EdgeErrors::InvalidArgument(_)));
 
-        let bad = FilterParams::new(10.0, 15.0, 10.0, 1.5);
+        let bad = FilterParams::new(10.0, 15.0, 10.0, 1.5, 40.0, None);
         let err = filter_by_expr(&COUNTS, 8, 6, None, None, None, Some(bad)).unwrap_err();
         assert!(matches!(err, EdgeErrors::InvalidArgument(_)));
+    }
+
+    /// Twelve genes by sixty samples, one group, so the `max_n_samples` cap and
+    /// every preset bind.
+    ///
+    /// ```r
+    /// # edgeR 5.0.0
+    /// g <- 0:11; j <- 0:59
+    /// y <- outer(g, j, function(g, j) ((g + 1) * (j + 3) * 13) %% (17 + 4 * g))
+    /// y[y < 3 * g] <- 0; y[, 1:25] <- y[, 1:25] * (g %% 3 != 0)
+    /// filterByExpr(y); filterByExpr(y, preset = "moderate")
+    /// filterByExpr(y, preset = "lenient"); filterByExpr(y, min.sample.size = 5)
+    /// filterByExpr(y, max.n.samples = Inf)
+    /// ```
+    #[test]
+    fn test_filter_caps_and_presets_match_edger() {
+        let (n_genes, n_samples) = (12, 60);
+        let mut counts = Vec::with_capacity(n_genes * n_samples);
+        for g in 0..n_genes {
+            for j in 0..n_samples {
+                let mut v = ((g + 1) * (j + 3) * 13) % (17 + 4 * g);
+                if v < 3 * g || (j < 25 && g % 3 == 0) {
+                    v = 0;
+                }
+                counts.push(v as f64);
+            }
+        }
+        let run = |params: FilterParams| {
+            filter_by_expr(&counts, n_genes, n_samples, None, None, None, Some(params))
+                .unwrap()
+                .iter()
+                .map(|k| u8::from(*k))
+                .collect::<Vec<u8>>()
+        };
+
+        let stringent = vec![0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0];
+        assert_eq!(run(FilterParams::default()), stringent);
+        assert_eq!(run(FilterParams::preset(FilterPreset::Stringent)), stringent);
+        assert_eq!(
+            run(FilterParams::preset(FilterPreset::Moderate)),
+            vec![1, 1, 1, 1, 1, 1, 0, 1, 1, 0, 1, 1]
+        );
+        assert_eq!(run(FilterParams::preset(FilterPreset::Lenient)), vec![1; 12]);
+        assert_eq!(
+            run(FilterParams {
+                min_sample_size: Some(5.0),
+                ..Default::default()
+            }),
+            vec![1; 12]
+        );
+        assert_eq!(
+            run(FilterParams {
+                max_n_samples: f64::INFINITY,
+                ..Default::default()
+            }),
+            vec![0; 12]
+        );
     }
 }

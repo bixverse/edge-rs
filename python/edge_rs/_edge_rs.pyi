@@ -79,6 +79,9 @@ def filter_by_expr(
     min_total_count: float,
     large_n: float,
     min_prop: float,
+    max_n_samples: float,
+    min_sample_size: float | None,
+    preset: str | None,
 ) -> np.ndarray: ...
 def calc_norm_factors(
     counts: np.ndarray,
