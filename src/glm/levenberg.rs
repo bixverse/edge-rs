@@ -37,6 +37,10 @@ const MAX_DAMPING: f64 = 1e10;
 /// system singular.
 const DIAGONAL_FLOOR: f64 = 1e-10;
 
+/// A gene whose largest count is below this is not fitted: edgeR returns NA
+/// coefficients, zero means and zero deviance.
+const ZERO_GENE: f64 = 1e-10;
+
 /////////////////
 // StartMethod //
 /////////////////
@@ -591,6 +595,11 @@ pub fn mglm_levenberg<T: EdgeFloat>(
                     *slot = value.to_f64().unwrap_or(0.0);
                 }
 
+                if scratch.y.iter().all(|v| *v < ZERO_GENE) {
+                    beta.fill(f64::NAN);
+                    return;
+                }
+
                 match coef_start {
                     Some(s) => beta.copy_from_slice(&s[gene * n_coef..(gene + 1) * n_coef]),
                     None => initial_coefficients(
@@ -892,7 +901,7 @@ mod tests {
     }
 
     #[test]
-    fn test_all_zero_gene_fits_without_diverging() {
+    fn test_all_zero_gene_is_not_fitted() {
         let counts = vec![0.0; 6];
         let design = vec![1.0, 0.0, 1.0, 0.0, 1.0, 0.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0];
         let fit = mglm_levenberg(
@@ -908,9 +917,36 @@ mod tests {
             None,
         )
         .unwrap();
-        assert!(fit.coefficients.iter().all(|c| c.is_finite()));
-        assert!(fit.fitted.iter().all(|m| m.is_finite() && *m >= 0.0));
-        assert!(fit.deviance[0].is_finite());
+        assert!(fit.coefficients.iter().all(|c| c.is_nan()));
+        assert!(fit.fitted.iter().all(|m| *m == 0.0));
+        assert_eq!(fit.deviance[0], 0.0);
+        assert_eq!(fit.iterations[0], 0);
+    }
+
+    /// edgeR's `glmFit` accepts a weights matrix of any shape and reads it
+    /// past its end (`UPSTREAM_DEVIATIONS.md` B6). Here a genes-by-coefficients
+    /// matrix stands in for genes-by-samples, the mistake that hung edgeR.
+    #[test]
+    fn test_rejects_weights_of_the_wrong_shape() {
+        let (counts, design, n_genes, n_samples, n_coef) = fixture();
+        let weights = Recycled::Full(vec![1.0; n_genes * n_coef]);
+        let err = mglm_levenberg(
+            &counts,
+            n_genes,
+            n_samples,
+            &design,
+            n_coef,
+            &Recycled::scalar(0.1),
+            &Recycled::scalar(0.0),
+            Some(&weights),
+            None,
+            None,
+        )
+        .unwrap_err();
+        assert!(matches!(
+            err,
+            EdgeErrors::LengthMismatch { name: "full", .. }
+        ));
     }
 
     #[test]

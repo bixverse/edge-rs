@@ -89,3 +89,41 @@ def test_contrasts_fit_matches_limma(fac):
     assert_close(
         fit.coefficients, want.select("coef1", "coef2").to_numpy(), rel=1e-10, eps=1e-13
     )
+
+
+def test_glm_ql_ftest_threshold_matches_edger(fac):
+    want = read("fac_ql_threshold")
+    fit = edge_rs.glm_ql_fit(
+        fac["kept"],
+        fac["design"],
+        lib_size=fac["lib_size"],
+        norm_factors=fac["norm_factors"],
+        ave_log_cpm=read("fac_disp")["ave_log_cpm"].to_numpy(),
+    )
+    for upshot, label in [(True, "upshot"), (False, "treat")]:
+        res = edge_rs.glm_ql_ftest(fit, coef="grpB", lfc=1.0, upshot=upshot)
+        assert_close(
+            res.p_value, want[f"{label}_PValue"].to_numpy(), rel=1e-3, eps=1e-300
+        )
+
+
+def test_bin_ql_matches_edger():
+    want = read("bin_ql")
+    test = read("bin_ql_test")
+    design = read("bin_design")
+    successes = read("bin_successes").to_numpy().astype(np.float64)
+    failures = read("bin_failures").to_numpy().astype(np.float64)
+
+    fit = edge_rs.bin_ql_fit(successes, failures, design)
+    assert_close(fit.s2_post, want["s2_post"].to_numpy(), rel=1e-8, eps=1e-9)
+    assert_close(fit.ave_log_cpm, want["ave_log_cpm"].to_numpy(), rel=1e-8, eps=1e-9)
+
+    res = edge_rs.bin_ql_ftest(fit, coef="b")
+    assert_close(res.log_fc, test["logOR"].to_numpy(), rel=1e-9, eps=1e-9)
+    assert_close(res.p_value, test["PValue"].to_numpy(), rel=1e-7, eps=1e-300)
+
+    res = edge_rs.bin_ql_ftest(fit, coef=["b", "c"], lor=[1.0, 0.5])
+    assert_close(res.p_value, test["multi_PValue"].to_numpy(), rel=1e-7, eps=1e-300)
+
+    res = edge_rs.bin_ql_ftest(fit, contrast=[0.0, 1.0, -1.0, 0.0], lor=0.5)
+    assert_close(res.p_value, test["con_lor_PValue"].to_numpy(), rel=1e-7, eps=1e-300)

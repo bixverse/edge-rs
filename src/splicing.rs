@@ -591,11 +591,11 @@ pub fn splice_variants<T: EdgeFloat>(
 ////////////////////
 
 /// Exons grouped by gene label, in first-appearance order.
-struct GeneGroups {
+pub(crate) struct GeneGroups {
     /// The distinct gene labels, ordered by where each was first seen.
-    ids: Vec<usize>,
+    pub(crate) ids: Vec<usize>,
     /// Row indices belonging to each gene, in input order.
-    members: Vec<Vec<usize>>,
+    pub(crate) members: Vec<Vec<usize>>,
 }
 
 /// Groups row indices by their gene label.
@@ -609,7 +609,7 @@ struct GeneGroups {
 /// ### Returns
 ///
 /// The distinct labels and the rows belonging to each.
-fn group_by_gene(gene_id: &[usize]) -> GeneGroups {
+pub(crate) fn group_by_gene(gene_id: &[usize]) -> GeneGroups {
     let mut slot: FxHashMap<usize, usize> = FxHashMap::default();
     let mut ids = Vec::new();
     let mut members: Vec<Vec<usize>> = Vec::new();
@@ -798,7 +798,7 @@ fn ql_tests(
 /// ### References
 ///
 /// Simes, Biometrika, 1986
-fn simes(p: &[f64]) -> f64 {
+pub(crate) fn simes(p: &[f64]) -> f64 {
     if p.is_empty() {
         return 1.0;
     }

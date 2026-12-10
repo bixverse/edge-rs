@@ -113,8 +113,13 @@ def glm_ql_ftest(
     *,
     coef: Coef | None = None,
     contrast: Contrast | None = None,
+    lfc: float | Sequence[float] = 0.0,
+    upshot: bool = True,
 ) -> QLTest:
     """Quasi-likelihood F-test per gene, edgeR's `glmQLFTest`.
+
+    With `lfc > 0` the null is a fold change inside `[-lfc, lfc]` rather than
+    zero (edgeR 5.0), and `f_stat` is the F quantile of the threshold p-value.
 
     Args:
         fit: The `QLFit`.
@@ -124,12 +129,17 @@ def glm_ql_ftest(
         contrast: Weights over the design columns, a vector or an
             `(n_coef, n_contrasts)` matrix (see `make_contrasts`). Exclusive
             with `coef`.
+        lfc: Log2 fold-change threshold, one value or one per tested
+            coefficient. Zero tests the point null.
+        upshot: Under a threshold, integrate over a uniform prior on the true
+            fold change (UPSHOT, edgeR's default) rather than TREAT.
 
     Returns:
         The `QLTest`, to hand to `top_tags`.
 
     Raises:
-        ValueError: On an unknown coefficient, or both `coef` and `contrast`.
+        ValueError: On an unknown coefficient, both `coef` and `contrast`, or a
+            negative `lfc`.
     """
     coefs, c = tested(fit.coef_names, fit.n_coef, coef, contrast)
     res = _edge_rs.glm_ql_ftest(
@@ -137,6 +147,8 @@ def glm_ql_ftest(
         coefs,
         None if c is None else c.ravel(order="F").tolist(),
         1 if c is None else c.shape[1],
+        [float(lfc)] if isinstance(lfc, (int, float)) else [float(v) for v in lfc],
+        upshot,
     )
     return QLTest(
         log_fc=res["log_fc"],

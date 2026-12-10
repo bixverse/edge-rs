@@ -12,6 +12,7 @@ use pyo3::create_exception;
 use pyo3::exceptions::{PyException, PyValueError};
 use pyo3::prelude::*;
 
+mod binomial;
 mod core;
 mod edger;
 mod gpu;
@@ -131,6 +132,7 @@ pub fn mat<'py>(
 fn _edge_rs(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add("EdgeRsError", m.py().get_type::<EdgeRsError>())?;
     m.add_class::<edger::QlFitPy>()?;
+    m.add_class::<binomial::BinQlFitPy>()?;
     m.add_class::<limma::LinearFitPy>()?;
     for f in [
         wrap_pyfunction!(core::filter_by_expr, m)?,
@@ -141,6 +143,8 @@ fn _edge_rs(m: &Bound<'_, PyModule>) -> PyResult<()> {
         wrap_pyfunction!(edger::glm_ql_fit, m)?,
         wrap_pyfunction!(edger::glm_ql_ftest, m)?,
         wrap_pyfunction!(edger::top_tags, m)?,
+        wrap_pyfunction!(binomial::bin_ql_fit, m)?,
+        wrap_pyfunction!(binomial::bin_ql_ftest, m)?,
         wrap_pyfunction!(limma::voom, m)?,
         wrap_pyfunction!(limma::voom_lm_fit, m)?,
         wrap_pyfunction!(limma::lm_fit, m)?,

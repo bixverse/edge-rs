@@ -31,6 +31,7 @@
 
 #![warn(missing_docs)]
 
+pub mod binomial;
 pub mod core;
 pub mod dispersion;
 pub mod errors;
@@ -45,4 +46,5 @@ pub mod ql;
 pub mod results;
 pub mod sc;
 pub mod splicing;
+pub mod splicing_ql;
 pub mod utils;

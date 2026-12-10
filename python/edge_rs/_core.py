@@ -7,7 +7,7 @@ matrix's column sums to keep edgeR's `keep.lib.sizes = TRUE` behaviour.
 
 from collections.abc import Sequence
 from dataclasses import replace
-from typing import overload
+from typing import Literal, overload
 
 import numpy as np
 from beartype import beartype
@@ -41,6 +41,9 @@ def filter_by_expr(
     min_total_count: float = 15.0,
     large_n: float = 10.0,
     min_prop: float = 0.7,
+    max_n_samples: float = 40.0,
+    min_sample_size: float | None = None,
+    preset: Literal["stringent", "moderate", "lenient"] | None = None,
 ) -> np.ndarray:
     """Keep genes with enough counts to be worth testing, edgeR's `filterByExpr`.
 
@@ -55,6 +58,12 @@ def filter_by_expr(
         min_total_count: Total count across all samples a gene must reach.
         large_n: Group size past which the sample requirement is damped.
         min_prop: Fraction of samples beyond `large_n` that still count.
+        max_n_samples: Cap on the sample requirement: a gene expressed in this
+            many samples is kept however large the groups are.
+        min_sample_size: Minimum effective group size. Derived from `group` or
+            `design` when `None`.
+        preset: edgeR's named settings. Overrides `min_count`,
+            `min_total_count`, `large_n`, `min_prop` and `max_n_samples`.
 
     Returns:
         A boolean mask over the genes.
@@ -81,6 +90,9 @@ def filter_by_expr(
         min_total_count,
         large_n,
         min_prop,
+        max_n_samples,
+        min_sample_size,
+        preset,
     )
 
 

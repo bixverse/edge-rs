@@ -5,7 +5,7 @@
 //! so none of these functions take them separately.
 
 use edge_rs::core::expression;
-use edge_rs::core::filtering::{self, FilterParams};
+use edge_rs::core::filtering::{self, FilterParams, FilterPreset};
 use edge_rs::core::normalisation::{self, NormMethod};
 use edge_rs::limma::remove_batch_effect as rbe;
 use edge_rs::prelude::Recycled;
@@ -72,12 +72,16 @@ pub fn opt_mat<'a>(
 /// * `min_total_count` - Total count across all samples
 /// * `large_n` - Group size past which the sample requirement is damped
 /// * `min_prop` - Damping fraction beyond `large_n`
+/// * `max_n_samples` - Cap on the sample requirement
+/// * `min_sample_size` - Minimum effective group size, `None` to derive it
+/// * `preset` - `"stringent"`, `"moderate"` or `"lenient"`; overrides the four
+///   count and sample knobs above
 ///
 /// ### Returns
 ///
 /// One keep flag per gene.
 #[pyfunction]
-#[pyo3(signature = (counts, lib_size, group, design, min_count, min_total_count, large_n, min_prop))]
+#[pyo3(signature = (counts, lib_size, group, design, min_count, min_total_count, large_n, min_prop, max_n_samples, min_sample_size, preset))]
 #[allow(clippy::too_many_arguments)]
 pub fn filter_by_expr<'py>(
     py: Python<'py>,
@@ -89,11 +93,39 @@ pub fn filter_by_expr<'py>(
     min_total_count: f64,
     large_n: f64,
     min_prop: f64,
+    max_n_samples: f64,
+    min_sample_size: Option<f64>,
+    preset: Option<&str>,
 ) -> PyResult<Bound<'py, PyArray1<bool>>> {
     let (y, n_genes, n_samples) = rows(&counts)?;
     let lib_size = opt_slice(&lib_size)?;
     let design = opt_mat(&design)?;
-    let params = FilterParams::new(min_count, min_total_count, large_n, min_prop);
+    let params = match preset {
+        None => FilterParams::new(
+            min_count,
+            min_total_count,
+            large_n,
+            min_prop,
+            max_n_samples,
+            min_sample_size,
+        ),
+        Some(name) => {
+            let preset = match name {
+                "stringent" => FilterPreset::Stringent,
+                "moderate" => FilterPreset::Moderate,
+                "lenient" => FilterPreset::Lenient,
+                other => {
+                    return Err(pyo3::exceptions::PyValueError::new_err(format!(
+                        "unknown filter preset {other:?}"
+                    )));
+                }
+            };
+            FilterParams {
+                min_sample_size,
+                ..FilterParams::preset(preset)
+            }
+        }
+    };
     let keep = py
         .detach(|| {
             filtering::filter_by_expr(

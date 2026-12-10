@@ -1,4 +1,4 @@
-"""edge_rs.edger on pseudobulk AnnData against edgeR 4.10.7.
+"""edge_rs.edger on pseudobulk AnnData against edgeR 5.0.0.
 
 The numerics are gated in tests/e2e_bulk_ql.rs; this checks the AnnData glue:
 the layer read, the transpose, the formula, sample alignment and gene

@@ -53,12 +53,12 @@ pub fn unit_nb_deviance(y: f64, mu: f64, phi: f64) -> f64 {
     let mu = mu + MILDLY_LOW_VALUE;
 
     let out = if phi < POISSON_REGIME {
-        // Poisson limit with the leading correction in phi.
-        //
-        // The cubic term is `-phi * y`, not `phi * (2/3 * resid - y)`: edgeR's C
-        // uses integer `2/3` (= 0). See `UPSTREAM_DEVIATIONS.md` A4.
+        // Poisson limit with the leading correction in phi. edgeR before 5.0
+        // wrote `2/3` with integer operands, which dropped the `resid` term.
         let resid = y - mu;
-        2.0 * (y * (y / mu).ln() - resid - 0.5 * resid * resid * phi * (1.0 - phi * y))
+        2.0 * (y * (y / mu).ln()
+            - resid
+            - 0.5 * resid * resid * phi * (1.0 + phi * (2.0 / 3.0 * resid - y)))
     } else {
         let product = mu * phi;
         if product > GAMMA_REGIME {
@@ -137,7 +137,7 @@ mod tests {
     }
 
     /// Poisson-regime correction: large counts, dispersion just under 1e-4.
-    /// Separates edgeR's integer-truncated `2/3` from edgePython's `2.0/3.0`.
+    /// edgeR 5.0.0; before 5.0 the `2/3` was integer-truncated.
     ///
     /// ```r
     /// nbinomUnitDeviance(c(1e6, 1e6, 100, 5, 0),
@@ -147,11 +147,11 @@ mod tests {
     #[test]
     fn test_poisson_correction_matches_edger() {
         let cases: [(f64, f64, f64, f64); 5] = [
-            (1e6, 1.001e6, 1e-5, 90.999_333_833),
-            (1e6, 1e6 + 1.0, 1e-6, 9.998_995_586_21e-7),
-            (100.0, 110.0, 1e-5, 0.936_965_039_047),
-            (5.0, 7.0, 1e-6, 0.635_273_632_793),
-            (0.0, 10.0, 1e-5, 19.998_999_585_5),
+            (1e6, 1.001e6, 1e-5, 91.066_000_499_6),
+            (1e6, 1e6 + 1.0, 1e-6, 9.999_002_252_88e-7),
+            (100.0, 110.0, 1e-5, 0.936_965_105_714),
+            (5.0, 7.0, 1e-6, 0.635_273_632_798),
+            (0.0, 10.0, 1e-5, 19.998_999_652_2),
         ];
         for (y, mu, phi, expected) in cases {
             assert_relative_eq!(unit_nb_deviance(y, mu, phi), expected, max_relative = 1e-10);

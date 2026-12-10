@@ -4,6 +4,25 @@ Versions here track the Python package, not the `edge-rs` crate. Each release
 says which crate version it builds against.
 
 
+## 0.3.0
+
+Builds against the `edge-rs` crate at 0.6.0, which tracks edgeR 5.0.0.
+
+**Breaking changes**
+
+- `glm_ql_fit`, `glm_ql_ftest` and the pipelines follow edgeR 5.0. Results
+  differ.
+- `filter_by_expr` caps the sample requirement at `max_n_samples=40`, so
+  designs with large groups keep more genes.
+
+**Features**
+
+- `bin_ql_fit`, `bin_ql_ftest` and `BinQLFit`: quasi-binomial differential
+  proportions, with a vignette.
+- `glm_ql_ftest` gains `lfc` and `upshot` to test against a fold-change
+  threshold.
+- `filter_by_expr` gains `max_n_samples`, `min_sample_size` and `preset`.
+
 ## 0.2.2
 
 Builds against the `edge-rs` crate at 0.5.0.

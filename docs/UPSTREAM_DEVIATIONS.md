@@ -11,7 +11,7 @@ Where `edge-rs` deliberately does not reproduce its upstreams, and why.
 
 Every entry was checked against the installed package, not inferred from
 reading, and names a test that fails if the behaviour drifts back. Section A
-was last checked against edgeR 4.10.7, limma 3.68.5 and nebula 1.5.9, Section B
+was last checked against edgeR 5.0.0, limma 4.0.0 and nebula 1.5.9, Section B
 against the versions each entry names. The committed fixtures come from the
 same edgeR, limma and nebula versions as Section A.
 
@@ -25,7 +25,6 @@ checkout.
 
 | ID | Summary | Severity | Ported to |
 |---|---|---|---|
-| [A4](#a4-the-integer-division-in-the-poisson-regime-is-corrected) | Integer `2/3` in edgeR's C "corrected" | low | `glm/deviance.rs` |
 | [A6](#a6-natural_spline_basis-is-not-rs-ns) | `natural_spline_basis` is not R's `ns()` | none | `numeric/interpolate.rs` |
 | [A9](#a9-trigamma_inverse-uses-the-wrong-large-x-asymptotic) | `trigamma_inverse` large-x asymptotic | low | `numeric/gamma.rs` |
 | [A10](#a10-squeezevar-and-fitfdist-clamp) | `fitFDist` and `squeezeVar` clamp | low | `limma/squeeze_var.rs` |
@@ -40,41 +39,11 @@ checkout.
 | [B3](#b3-exacttestbysmallp-returns-one-p-value-for-every-gene) | `exactTestBySmallP` uses `min` for `pmin` | severe | `exact/mod.rs` |
 | [B4](#b4-binomtest-mishandles-exact-ties) | `binomTest` mishandles exact ties | medium | `exact/mod.rs` |
 | [B5](#b5-nebula-ln-stage-one-stops-on-a-spurious-sigma-bound) | NEBULA-LN stage one stops on a spurious `sigma` bound | high | `sc/nebula.rs` |
+| [B6](#b6-glmfit-reads-a-mis-shaped-weights-matrix-past-its-end) | `glmFit` reads a mis-shaped weights matrix past its end | high | `glm/levenberg.rs` |
 
 ---
 
 # Section A: edgePython disagrees with upstream
-
-## GLM and deviance
-
-### A4. The integer division in the Poisson regime is "corrected"
-
-- **Upstream:** `edgepython/glm_kernels.py:34` (`unit_nb_deviance`) and `edgepython/ql_weights.py:484` (`compute_unit_nb_deviance`)
-- **Ported to:** `src/glm/deviance.rs`, `unit_nb_deviance`
-- **Severity:** up to 7e-4 relative on large counts at small dispersion
-- **Test:** `test_unit_deviance_matches_edger` (`src/ql/chebyshev.rs`)
-
-The Poisson-regime correction in edgeR's C reads
-
-```c
-2 * (y * log(y/mu) - resid - 0.5*resid*resid*phi*(1 + phi*(2/3*resid - y)))
-```
-
-`2/3` is integer division, so it is zero and the term is `-phi*y`. edgePython
-writes `2.0 / 3.0` in both of its unit deviances, and since 0.5 the one in
-`glm_kernels.py` also drives the Levenberg fit and `nbinom_deviance`. Intended or
-not, the C is what every published edgeR result reflects, and edgeR 4.10.7
-still gives the integer-division values. Against `nbinomUnitDeviance`:
-
-| y | mu | phi | edgeR | integer `2/3` | `2.0/3.0` |
-|---|---|---|---|---|---|
-| 1e6 | 1.001e6 | 1e-5 | 90.999333833 | 90.999333833 | 91.0660004996 |
-| 1e6 | 1e6 + 1 | 1e-6 | 9.99899558621e-07 | 9.99899558707e-07 | 9.99900225374e-07 |
-| 100 | 110 | 1e-5 | 0.936965039047 | 0.936965039047 | 0.936965105714 |
-| 0 | 10 | 1e-5 | 19.9989995855 | 19.9989995855 | 19.9989996522 |
-
-Only visible when `phi` is under the 1e-4 threshold *and* counts are large. A
-test at `phi = 1e-10` passes either way. `edge-rs` reproduces the C.
 
 ## Smoothing and limma
 
@@ -212,6 +181,10 @@ wrapper that fits first (as `glm_fit_dge` wraps `glm_fit`). Genes come out in
 first-appearance order. edgeR sorts by gene id, so the two agree on sorted
 input; edgePython's `np.unique` always sorts.
 
+edgeR's newer `diffSplice.DGEGLM` (QL fits only, the arrowhead solver of
+edgeR 5.0) has no edgePython counterpart. `edge-rs` ports it from edgeR as
+`splicing_ql::diff_splice_ql`.
+
 ## Single cell (NEBULA)
 
 ### A19. `glm_sc_test` drops the off-diagonal covariance
@@ -294,7 +267,7 @@ calibrated against that, so both ports keep it.
 
 ### B2. `fitFDistRobustly` stops its root solve early
 
-- **Upstream:** limma 3.66 and 3.68.5, `fitFDistRobustly`
+- **Upstream:** limma 3.66, 3.68.5 and 4.0.0, `fitFDistRobustly`
 - **Ported to:** `src/limma/squeeze_var.rs`, `fit_f_dist_robustly`
 - **Severity:** about 1e-4 relative on `df2`
 - **Test:** `test_robust_fit_matches_stock_limma_to_its_own_root_tolerance`
@@ -315,7 +288,7 @@ relative. `tests/e2e_ebayes.rs` sizes its tolerances for that.
 
 ### B3. `exactTestBySmallP` returns one p-value for every gene
 
-- **Upstream:** edgeR 4.8.2 and 4.10.7, `exactTestBySmallP`, final line
+- **Upstream:** edgeR 4.8.2, 4.10.7 and 5.0.0, `exactTestBySmallP`, final line
 - **Ported to:** `src/exact/mod.rs`, the `SmallP` rejection region
 - **Severity:** severe. Every gene reports the same p-value.
 - **Test:** `test_small_p_matches_edger_called_one_gene_at_a_time`
@@ -344,7 +317,7 @@ exactTest(d, rejection.region = "smallp")   # unequal group sizes
 
 ### B4. `binomTest` mishandles exact ties
 
-- **Upstream:** edgeR 4.8.2 and 4.10.7, `binomTest`
+- **Upstream:** edgeR 4.8.2, 4.10.7 and 5.0.0, `binomTest`
 - **Ported to:** `src/exact/mod.rs`, the zero-dispersion limit
 - **Severity:** 0.86 where the answer is 1
 - **Test:** `test_zero_dispersion_uses_the_binomial_test`
@@ -396,3 +369,32 @@ projected Newton more often than nebula's L-BFGS, since its first step is longer
 bound and the previous start, and keeps the lowest objective. That fixes every gene
 where nebula finds the interior and the port did not, and also moves genes off the
 bound where nebula stays on it. The second kind disagree with R by design.
+
+### B6. `glmFit` reads a mis-shaped weights matrix past its end
+
+- **Upstream:** edgeR 4.10.7 and 5.0.0, `.compressWeights` and `makeCompressedMatrix` (`R/makeCompressedMatrix.R`), read by `SEXPtocmx2` (`src/object.c:56`)
+- **Ported to:** `src/glm/levenberg.rs`, `mglm_levenberg`, through `Recycled::validate`
+- **Severity:** high. An out-of-bounds read: garbage results, or a fit that never returns
+- **Test:** `test_rejects_weights_of_the_wrong_shape`
+
+`makeCompressedMatrix` checks a row or column vector against `dims`, but a full
+matrix just keeps its own shape (`dims <- xdim`). Nothing downstream compares
+that with `dim(y)`, so the C loop indexes the weights per library of `y` and
+walks off the end of the buffer. Weights built as genes by coefficients instead
+of genes by samples, a 12-sample, 3-coefficient design:
+
+```
+X <- cbind(1, rep(0:1, each = 6), rep(rep(0:1, each = 3), 2))
+y <- rbind(c(0, 0, 0, 0, 0, 0, 40, 55, 38, 61, 47, 52))[c(1, 1), ]
+set.seed(1)
+glmFit(y, X, dispersion = 0.198, offset = 17, weights = matrix(runif(12, 0.3, 2), 1))
+# converges in 20 iterations
+glmFit(y, X, dispersion = 0.198, offset = 17, weights = matrix(runif(6, 0.3, 2), 2, 3))
+# never returns
+```
+
+Without the all-zero group it returns with no warning, and the numbers are
+garbage: a group coefficient of 2.3e-15 where the correctly weighted fit gives
+0.35. `edge-rs` rejects weights whose length is not one, the genes, the
+samples or genes by samples, with `EdgeErrors::LengthMismatch`. Worth reporting
+upstream.

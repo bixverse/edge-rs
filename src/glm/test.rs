@@ -17,10 +17,11 @@ use rayon::prelude::*;
 
 use crate::glm::fit::{GlmFit, glm_fit};
 use crate::glm::levenberg::{LevenbergParams, mglm_levenberg};
+use crate::glm::threshold::{FTestThreshold, ThresholdProblem, threshold_ftest};
 use crate::numeric::dist::{chisq_sf, f_sf, norm_cdf, norm_ppf, t_sf};
 use crate::prelude::*;
 use crate::utils::design::{
-    contrast_as_coef, design_as_factor, drop_columns, matrix_rank, non_estimable,
+    contrast_as_coef, design_as_factor, drop_columns, gather_rows, matrix_rank, non_estimable,
 };
 
 ////////////
@@ -306,29 +307,30 @@ fn fit_null<T: EdgeFloat>(
 
 /// One bound of the threshold test.
 ///
-/// Fits the full and null models at offsets shifted by `sign * adjustment` and
-/// returns the root of the deviance difference, the z-score for the shifted
-/// null.
+/// Refits the null model at offsets shifted by `sign * adjustment` and returns
+/// its deviance increase over the full fit. edgeR >= 5.0 compares against the
+/// stored full-model deviance rather than refitting the full model at the
+/// shifted offset.
 ///
 /// ### Params
 ///
 /// * `input` - Test input
-/// * `design` - Full design, row-major `n_samples * n_coef`
 /// * `design_null` - Null design, row-major `n_samples * (n_coef - 1)`
 /// * `dispersion` - Dispersion to fit at
 /// * `adjustment` - Per-sample offset shift, `lfc * ln 2 * design[, coef]`
 /// * `sign` - `+1` for the left bound, `-1` for the right
+/// * `deviance` - Full-model deviance per gene
 ///
 /// ### Returns
 ///
-/// One non-negative z-score per gene.
-fn threshold_z<T: EdgeFloat>(
+/// One non-negative likelihood ratio per gene.
+fn threshold_lr<T: EdgeFloat>(
     input: &GlmTestInput<'_, T>,
-    design: &[f64],
     design_null: &[f64],
     dispersion: &Recycled<f64>,
     adjustment: &[f64],
     sign: f64,
+    deviance: &[f64],
 ) -> Result<Vec<f64>, EdgeErrors> {
     let offset = shift_offset(
         input.offset,
@@ -348,45 +350,71 @@ fn threshold_z<T: EdgeFloat>(
         input.weights,
         0.0,
     )?;
-    let fit_full = glm_fit(
-        input.counts,
-        input.n_genes,
-        input.n_samples,
-        design,
-        input.n_coef,
-        dispersion,
-        &offset,
-        input.weights,
-        0.0,
-    )?;
     Ok(fit_null
         .deviance
         .iter()
-        .zip(fit_full.deviance.iter())
-        .map(|(null, full)| (null - full).max(0.0).sqrt())
+        .zip(deviance)
+        .map(|(null, full)| (null - full).max(0.0))
         .collect())
+}
+
+/// R's `sign`: zero maps to zero, unlike `f64::signum`.
+///
+/// ### Params
+///
+/// * `x` - Value
+///
+/// ### Returns
+///
+/// `-1`, `0` or `1`.
+#[inline]
+fn r_sign(x: f64) -> f64 {
+    if x > 0.0 {
+        1.0
+    } else if x < 0.0 {
+        -1.0
+    } else {
+        0.0
+    }
+}
+
+/// `qnorm(p / 2)`, floored at `-MAX_TREAT_ZSCORE`.
+///
+/// ### Params
+///
+/// * `p` - Two-sided p-value
+///
+/// ### Returns
+///
+/// A non-positive z-score.
+fn half_p_zscore(p: f64) -> Result<f64, EdgeErrors> {
+    Ok(norm_ppf((p / 2.0).max(f64::MIN_POSITIVE))?.max(-MAX_TREAT_ZSCORE))
 }
 
 /// The treat p-value for one gene.
 ///
+/// The z-scores follow edgeR >= 5.0, where the right bound carries its own sign.
+///
 /// ### Params
 ///
-/// * `z_left` - Signed z-score of the nearer bound
-/// * `z_right` - z-score of the further bound
+/// * `z_left` - z-score of the left bound
+/// * `z_right` - z-score of the right bound
 /// * `null` - Which null to integrate against
+/// * `legacy` - Use the pre-5.0 interval integral, which switches to two
+///   half-width pieces once the bounds are far apart
 ///
 /// ### Returns
 ///
 /// The p-value, in `[0, 1]` up to rounding in the integral.
-fn treat_p_value(z_left: f64, z_right: f64, null: TreatNull) -> f64 {
+fn treat_p_value(z_left: f64, z_right: f64, null: TreatNull, legacy: bool) -> f64 {
     match null {
-        TreatNull::WorstCase => norm_cdf(-z_right) + norm_cdf(z_left),
+        TreatNull::WorstCase => norm_cdf(z_right) + norm_cdf(z_left),
         TreatNull::Interval => {
-            if z_right + z_left > TREAT_INTERVAL_WIDTH {
-                integrate_pnorm(-z_right, -z_right + TREAT_INTERVAL_WIDTH)
+            if legacy && z_left - z_right > TREAT_INTERVAL_WIDTH {
+                integrate_pnorm(z_right, z_right + TREAT_INTERVAL_WIDTH)
                     + integrate_pnorm(z_left - TREAT_INTERVAL_WIDTH, z_left)
             } else {
-                2.0 * integrate_pnorm(-z_right, z_left)
+                2.0 * integrate_pnorm(z_right, z_left)
             }
         }
     }
@@ -496,8 +524,8 @@ fn poisson_refit_lrt<T: EdgeFloat>(
 
 /// The same bound for [`glm_treat`].
 ///
-/// edgeR re-enters `glmTreat` here without forwarding `null`, so the bound is
-/// always against the interval null. Reproduced.
+/// edgeR re-enters `glmTreat` here without forwarding `null` or `legacy`, so the
+/// bound is always the current method against the interval null. Reproduced.
 ///
 /// ### Params
 ///
@@ -516,7 +544,15 @@ fn poisson_refit_treat<T: EdgeFloat>(
     let dispersion = Recycled::scalar(0.0);
     let poisson = poisson_input(input, &dispersion);
     let fit = poisson_fit(&poisson)?;
-    glm_treat(&poisson, &fit, None, tested, lfc, TreatNull::Interval)
+    glm_treat(
+        &poisson,
+        &fit,
+        None,
+        tested,
+        lfc,
+        TreatNull::Interval,
+        false,
+    )
 }
 
 /// Rewrites a test input to sit at zero dispersion.
@@ -991,11 +1027,14 @@ pub fn glm_lrt<T: EdgeFloat>(
 /// * `tested` - Coefficients or contrast under test
 /// * `poisson_bound` - Apply the Poisson bound. Silently ignored, as in edgeR,
 ///   when `ql.df_residual_zeros` is `None` (current pipeline).
+/// * `threshold` - Test against a fold-change threshold (edgeR >= 5.0's `lfc`
+///   and `upshot`). `None` is the point null.
 ///
 /// ### Returns
 ///
 /// The F statistics, their p-values and the denominator degrees of freedom, or
-/// [`EdgeErrors`] if a shape disagrees or the null refit fails.
+/// [`EdgeErrors`] if a shape disagrees or the null refit fails. Under a
+/// threshold the statistic is the upper F quantile of the threshold p-value.
 ///
 /// ### References
 ///
@@ -1007,6 +1046,7 @@ pub fn glm_ql_ftest<T: EdgeFloat>(
     ql: &QlSummary<'_>,
     tested: &Tested,
     poisson_bound: bool,
+    threshold: Option<&FTestThreshold>,
 ) -> Result<GlmTest, EdgeErrors> {
     validate_ql(input, ql)?;
     let out = glm_lrt(input, fit, tested, Some(ql))?;
@@ -1020,17 +1060,23 @@ pub fn glm_ql_ftest<T: EdgeFloat>(
     let df_total: Vec<f64> = (0..input.n_genes)
         .map(|gene| (recycle(ql.df_prior, gene) + df_residual[gene]).min(cap))
         .collect();
-    let statistic: Vec<f64> = out
-        .statistic
-        .iter()
-        .zip(ql.s2_post.iter())
-        .map(|(lr, s2)| lr / out.df_test / s2)
-        .collect();
-    let mut p_value = statistic
-        .par_iter()
-        .zip(df_total.par_iter())
-        .map(|(f, df2)| f_sf(f.max(0.0), out.df_test, *df2))
-        .collect::<Result<Vec<f64>, EdgeErrors>>()?;
+    let (statistic, mut p_value) = match threshold {
+        None => {
+            let statistic: Vec<f64> = out
+                .statistic
+                .iter()
+                .zip(ql.s2_post.iter())
+                .map(|(lr, s2)| lr / out.df_test / s2)
+                .collect();
+            let p_value = statistic
+                .par_iter()
+                .zip(df_total.par_iter())
+                .map(|(f, df2)| f_sf(f.max(0.0), out.df_test, *df2))
+                .collect::<Result<Vec<f64>, EdgeErrors>>()?;
+            (statistic, p_value)
+        }
+        Some(t) => ql_threshold(input, fit, ql, tested, t, &out.statistic, &df_total)?,
+    };
 
     if poisson_bound {
         let below = below_poisson_bound(input, ql);
@@ -1054,6 +1100,149 @@ pub fn glm_ql_ftest<T: EdgeFloat>(
     })
 }
 
+/// The threshold branch of [`glm_ql_ftest`].
+///
+/// ### Params
+///
+/// * `input` - Test input
+/// * `fit` - The quasi-likelihood fit
+/// * `ql` - Its squeezed quantities
+/// * `tested` - Coefficients or contrast under test
+/// * `threshold` - The fold-change threshold
+/// * `lr` - Point-null likelihood ratios from [`glm_lrt`]
+/// * `df_total` - Denominator degrees of freedom
+///
+/// ### Returns
+///
+/// `(F, p_value)` per gene.
+fn ql_threshold<T: EdgeFloat>(
+    input: &GlmTestInput<'_, T>,
+    fit: &GlmFit,
+    ql: &QlSummary<'_>,
+    tested: &Tested,
+    threshold: &FTestThreshold,
+    lr: &[f64],
+    df_total: &[f64],
+) -> Result<(Vec<f64>, Vec<f64>), EdgeErrors> {
+    let resolved = resolve_tested(input, fit, tested)?;
+    let (columns, log_fc) = threshold_columns(input, fit, tested, &resolved);
+    let lfc = threshold.resolve(columns.len())?;
+
+    let n_null = input.n_coef - resolved.coef.len();
+    let design_null = drop_columns(
+        &resolved.design,
+        input.n_samples,
+        input.n_coef,
+        &resolved.coef,
+    );
+    let design_tested: Vec<f64> = (0..input.n_samples)
+        .flat_map(|sample| columns.iter().map(move |&c| (sample, c)))
+        .map(|(sample, c)| resolved.design[sample * input.n_coef + c])
+        .collect();
+
+    let scaled = ql
+        .average_ql_dispersion
+        .map(|a| input.dispersion.map(|d| d / a));
+    let dispersion = scaled.as_ref().unwrap_or(input.dispersion);
+
+    let problem = ThresholdProblem {
+        n_genes: input.n_genes,
+        n_samples: input.n_samples,
+        n_tested: columns.len(),
+        lr,
+        deviance: &fit.deviance,
+        s2_post: ql.s2_post,
+        df_total,
+        lfc: &lfc,
+        log_fc: &log_fc,
+        design_tested: &design_tested,
+        offset: Some(input.offset),
+        upshot: threshold.upshot,
+    };
+    threshold_ftest(&problem, |genes, offsets| {
+        let counts = gather_rows(input.counts, input.n_samples, genes);
+        let dispersion = dispersion.subset(genes, input.n_samples);
+        let weights = input.weights.map(|w| w.subset(genes, input.n_samples));
+        let offset = Recycled::full(offsets.to_vec(), genes.len(), input.n_samples)?;
+        Ok(glm_fit(
+            &counts,
+            genes.len(),
+            input.n_samples,
+            &design_null,
+            n_null,
+            &dispersion,
+            &offset,
+            weights.as_ref(),
+            0.0,
+        )?
+        .deviance)
+    })
+}
+
+/// Tested columns in edgeR's order and the fold changes a threshold test
+/// compares against.
+///
+/// edgeR keeps the requested coefficient order (not sorted) and pairs it with
+/// `lfc`, so that order is kept here. A contrast sits in the leading columns of
+/// the rotated design.
+///
+/// ### Params
+///
+/// * `input` - Test input
+/// * `fit` - The fit, for its unshrunk coefficients where present
+/// * `tested` - Coefficients or contrast under test
+/// * `resolved` - The resolved test
+///
+/// ### Returns
+///
+/// The tested column indices into `resolved.design`, and the log2 fold
+/// changes, row-major `n_genes * n_tested`.
+fn threshold_columns<T: EdgeFloat>(
+    input: &GlmTestInput<'_, T>,
+    fit: &GlmFit,
+    tested: &Tested,
+    resolved: &Resolved,
+) -> (Vec<usize>, Vec<f64>) {
+    let beta = fit
+        .unshrunk_coefficients
+        .as_deref()
+        .unwrap_or(&fit.coefficients);
+    let ln2 = std::f64::consts::LN_2;
+    match tested {
+        Tested::Coef(requested) => {
+            let mut columns: Vec<usize> = Vec::with_capacity(requested.len());
+            for c in requested {
+                if !columns.contains(c) {
+                    columns.push(*c);
+                }
+            }
+            let log_fc = (0..input.n_genes)
+                .flat_map(|gene| {
+                    columns
+                        .iter()
+                        .map(move |&c| beta[gene * input.n_coef + c] / ln2)
+                })
+                .collect();
+            (columns, log_fc)
+        }
+        Tested::Contrast {
+            values,
+            n_contrasts,
+        } => {
+            let log_fc = (0..input.n_genes)
+                .flat_map(|gene| {
+                    let row = &beta[gene * input.n_coef..(gene + 1) * input.n_coef];
+                    (0..*n_contrasts).map(move |k| {
+                        let col = &values[k * input.n_coef..(k + 1) * input.n_coef];
+                        row.iter().zip(col).map(|(b, c)| b * c).sum::<f64>() / ln2
+                    })
+                })
+                .collect();
+            (resolved.coef.clone(), log_fc)
+        }
+    }
+}
+
 ///////////
 // Treat //
 ///////////
@@ -1061,10 +1250,15 @@ pub fn glm_ql_ftest<T: EdgeFloat>(
 /// Genewise test against a fold-change threshold.
 ///
 /// Ports edgeR's `glmTreat`: tests whether the log-fold-change lies outside
-/// `[-lfc, lfc]`. Both bounds are refitted with offsets shifted by
-/// `lfc * ln 2 * design[, coef]`, giving two deviance-difference z-scores. The
-/// smaller is signed negative when the estimate lies inside the interval, and
-/// the pair feeds the interval null or the worst-case null.
+/// `[-lfc, lfc]`. The null model is refitted with offsets shifted by
+/// `+-lfc * ln 2 * design[, coef]`, giving one likelihood ratio per bound
+/// against the full fit.
+///
+/// The current method (edgeR >= 5.0) turns each ratio into a signed z-score:
+/// `-sqrt(LR)` for a plain fit, `qnorm(p / 2)` of the QL F-test p-value for a
+/// quasi-likelihood fit. `legacy` gives the pre-5.0 z-scores (roots of the
+/// ratios, through `zscoreT` under quasi-likelihood) and the pre-5.0 interval
+/// integral. Both use the 5.0 likelihood ratios, as edgeR does.
 ///
 /// A zero `lfc` falls through to [`glm_lrt`] or [`glm_ql_ftest`], as in edgeR.
 /// Only one coefficient is tested: extra entries in `tested` are dropped (edgeR
@@ -1075,19 +1269,21 @@ pub fn glm_ql_ftest<T: EdgeFloat>(
 /// * `input` - Counts, design and the recycled matrices behind the fit
 /// * `fit` - The fit, from [`glm_fit`] or `glmQLFit`
 /// * `ql` - The squeezed quantities for a quasi-likelihood fit, which switches
-///   to the moderated t flavour. `None` for a plain `glmFit`.
+///   to the F-test flavour. `None` for a plain `glmFit`.
 /// * `tested` - Coefficient or contrast under test
 /// * `lfc` - Log2 fold-change threshold, non-negative
 /// * `null` - Which null to test against
+/// * `legacy` - Use the pre-5.0 z-scores and interval integral
 ///
 /// ### Returns
 ///
-/// The threshold z-scores and their p-values, or [`EdgeErrors`] for a negative
+/// The right-bound z-scores and the p-values, or [`EdgeErrors`] for a negative
 /// `lfc`, a shape mismatch, or a failed refit.
 ///
 /// ### References
 ///
 /// McCarthy and Smyth, Bioinformatics, 2009
+#[allow(clippy::too_many_arguments)]
 pub fn glm_treat<T: EdgeFloat>(
     input: &GlmTestInput<'_, T>,
     fit: &GlmFit,
@@ -1095,6 +1291,7 @@ pub fn glm_treat<T: EdgeFloat>(
     tested: &Tested,
     lfc: f64,
     null: TreatNull,
+    legacy: bool,
 ) -> Result<GlmTest, EdgeErrors> {
     if lfc < 0.0 || lfc.is_nan() {
         return Err(EdgeErrors::InvalidArgument(format!(
@@ -1103,7 +1300,7 @@ pub fn glm_treat<T: EdgeFloat>(
     }
     if lfc == 0.0 {
         return match ql {
-            Some(q) => glm_ql_ftest(input, fit, q, tested, true),
+            Some(q) => glm_ql_ftest(input, fit, q, tested, true, None),
             None => glm_lrt(input, fit, tested, None),
         };
     }
@@ -1117,44 +1314,42 @@ pub fn glm_treat<T: EdgeFloat>(
     let coef = resolved.coef[0];
     let design_null = drop_columns(&resolved.design, input.n_samples, input.n_coef, &[coef]);
 
-    let unshrunk_log_fc = match fit.unshrunk_coefficients.as_deref() {
+    let mut unshrunk_log_fc = match fit.unshrunk_coefficients.as_deref() {
         Some(unshrunk) => project(unshrunk, input.n_genes, input.n_coef, &narrowed, coef),
         None => resolved.log_fc.clone(),
     };
+    // All-zero rows under a Levenberg fit have NaN coefficients; edgeR sets
+    // them to zero so they come out at p = 1.
+    for v in unshrunk_log_fc.iter_mut().filter(|v| v.is_nan()) {
+        *v = 0.0;
+    }
 
     let scaled = ql
         .and_then(|q| q.average_ql_dispersion)
         .map(|a| input.dispersion.map(|d| d / a));
     let dispersion = scaled.as_ref().unwrap_or(input.dispersion);
 
-    // Both bounds are ordinary fits of the same two models at shifted offsets.
     let adjustment: Vec<f64> = (0..input.n_samples)
         .map(|sample| lfc * std::f64::consts::LN_2 * resolved.design[sample * input.n_coef + coef])
         .collect();
 
-    let mut z_left = threshold_z(
+    let mut lr_left = threshold_lr(
         input,
-        &resolved.design,
         &design_null,
         dispersion,
         &adjustment,
         1.0,
+        &fit.deviance,
     )?;
-    let mut z_right = threshold_z(
+    let mut lr_right = threshold_lr(
         input,
-        &resolved.design,
         &design_null,
         dispersion,
         &adjustment,
         -1.0,
+        &fit.deviance,
     )?;
-    for (left, right) in z_left.iter_mut().zip(z_right.iter_mut()) {
-        if *left > *right {
-            std::mem::swap(left, right);
-        }
-    }
 
-    // Under quasi-likelihood the deviance roots are moderated t, not z.
     let df_total = ql.map(|q| {
         let df_residual = q.df_residual_zeros.unwrap_or(q.df_residual_adj);
         let cap = (input.n_genes * (input.n_samples - input.n_coef)) as f64;
@@ -1162,27 +1357,48 @@ pub fn glm_treat<T: EdgeFloat>(
             .map(|gene| (recycle(q.df_prior, gene) + df_residual[gene]).min(cap))
             .collect::<Vec<f64>>()
     });
-    if let (Some(q), Some(df)) = (ql, df_total.as_ref()) {
-        for gene in 0..input.n_genes {
-            let scale = q.s2_post[gene].sqrt();
-            z_left[gene] = zscore_t(z_left[gene] / scale, df[gene])?;
-            z_right[gene] = zscore_t(z_right[gene] / scale, df[gene])?;
-        }
-    }
 
-    for (gene, left) in z_left.iter_mut().enumerate() {
-        let within = unshrunk_log_fc[gene].abs() <= lfc;
-        *left *= if within { 1.0 } else { -1.0 };
+    let mut z_left = vec![0.0; input.n_genes];
+    let mut z_right = vec![0.0; input.n_genes];
+    for gene in 0..input.n_genes {
+        let u = unshrunk_log_fc[gene];
+        if legacy {
+            if lr_left[gene] > lr_right[gene] {
+                std::mem::swap(&mut lr_left[gene], &mut lr_right[gene]);
+            }
+            let (mut left, mut right) = (lr_left[gene].sqrt(), lr_right[gene].sqrt());
+            if let (Some(q), Some(df)) = (ql, df_total.as_ref()) {
+                let scale = q.s2_post[gene].sqrt();
+                left = zscore_t(left / scale, df[gene])?;
+                right = zscore_t(right / scale, df[gene])?;
+            }
+            z_left[gene] = if u.abs() <= lfc { left } else { -left };
+            z_right[gene] = -right;
+        } else {
+            let ind = r_sign(u);
+            let sign_left = ind * r_sign(u - lfc);
+            let sign_right = ind * r_sign(u + lfc);
+            let (left, right) = match (ql, df_total.as_ref()) {
+                (Some(q), Some(df)) => (
+                    half_p_zscore(f_sf(lr_left[gene] / q.s2_post[gene], 1.0, df[gene])?)?,
+                    half_p_zscore(f_sf(lr_right[gene] / q.s2_post[gene], 1.0, df[gene])?)?,
+                ),
+                _ => (
+                    (-lr_left[gene].sqrt()).max(-MAX_TREAT_ZSCORE),
+                    (-lr_right[gene].sqrt()).max(-MAX_TREAT_ZSCORE),
+                ),
+            };
+            z_left[gene] = sign_left * left;
+            z_right[gene] = sign_right * right;
+        }
     }
 
     let mut p_value: Vec<f64> = z_left
         .par_iter()
         .zip(z_right.par_iter())
-        .map(|(left, right)| treat_p_value(*left, *right, null))
+        .map(|(left, right)| treat_p_value(*left, *right, null, legacy))
         .collect();
 
-    // edgeR's recursive call drops `null`: the bound is always against the
-    // interval null.
     if let Some(q) = ql
         && q.df_residual_zeros.is_some()
     {
@@ -1777,8 +1993,8 @@ mod tests {
             5.944_660_235_862_634e-6,
         ];
 
-        let with_bound = glm_ql_ftest(&inp, &fit, &ql, &Tested::Coef(vec![1]), true).unwrap();
-        let without = glm_ql_ftest(&inp, &fit, &ql, &Tested::Coef(vec![1]), false).unwrap();
+        let with_bound = glm_ql_ftest(&inp, &fit, &ql, &Tested::Coef(vec![1]), true, None).unwrap();
+        let without = glm_ql_ftest(&inp, &fit, &ql, &Tested::Coef(vec![1]), false, None).unwrap();
 
         assert_eq!(with_bound.df_test, 1.0);
         let df_total = with_bound.df_total.as_ref().unwrap();
@@ -1842,7 +2058,7 @@ mod tests {
             average_ql_dispersion: Some(1.0),
         };
 
-        let out = glm_ql_ftest(&inp, &fit, &ql, &Tested::Coef(vec![1]), true).unwrap();
+        let out = glm_ql_ftest(&inp, &fit, &ql, &Tested::Coef(vec![1]), true, None).unwrap();
         let f_stat = [
             2.577_223_638_326_844_4e2,
             1.476_355_383_862_022_7e1,
@@ -1898,7 +2114,7 @@ mod tests {
             fitted: &[0.0; 48],
             average_ql_dispersion: None,
         };
-        let out = glm_ql_ftest(&inp, &fit, &ql, &Tested::Coef(vec![1]), false).unwrap();
+        let out = glm_ql_ftest(&inp, &fit, &ql, &Tested::Coef(vec![1]), false, None).unwrap();
 
         let p = [
             5.261_561_085_923_352_5e-59,
@@ -1932,24 +2148,24 @@ mod tests {
         let fit = fit_of(&inp);
 
         let interval = [
-            0.025_915_419_120_752_61,
-            0.862_946_855_826_681_2,
-            0.335_130_846_838_047_5,
-            0.901_730_557_007_466_8,
-            0.005_453_587_125_419_520_4,
-            0.910_944_563_566_415_2,
-            0.836_150_163_403_213_7,
-            0.023_915_536_140_601_778,
+            0.018203027253082045,
+            0.7625220369864479,
+            0.3539524181722507,
+            0.7962945676078087,
+            0.005891526595593109,
+            0.9109445635664204,
+            0.7457549526860862,
+            0.019084628176448154,
         ];
         let worst = [
-            0.084_605_550_556_336_65,
-            0.968_617_766_474_667_2,
-            0.497_500_093_784_695_2,
-            0.981_164_069_793_248_7,
-            0.021_394_389_526_003_44,
-            0.917_471_298_505_725_4,
-            0.957_971_652_323_224_3,
-            0.078_981_717_742_023_32,
+            0.08460555055633363,
+            0.968617766474666,
+            0.4975000937846574,
+            0.9811640697932479,
+            0.02139438952600341,
+            0.9174712985057307,
+            0.9579716523232243,
+            0.07898171774202271,
         ];
         let log_fc = [
             1.630_328_521_653_603_4,
@@ -1969,6 +2185,7 @@ mod tests {
             &Tested::Coef(vec![1]),
             1.0,
             TreatNull::Interval,
+            false,
         )
         .unwrap();
         let b = glm_treat(
@@ -1978,6 +2195,7 @@ mod tests {
             &Tested::Coef(vec![1]),
             1.0,
             TreatNull::WorstCase,
+            false,
         )
         .unwrap();
 
@@ -2005,34 +2223,34 @@ mod tests {
         let fit = fit_of(&inp);
 
         let half = [
-            0.001_747_492_463_475_674_3,
-            0.618_965_088_475_578_5,
-            0.297_496_484_707_449_94,
-            0.661_667_162_539_030_5,
-            0.001_731_384_373_595_051_3,
-            0.906_630_646_614_269_5,
-            0.602_748_783_056_843_9,
-            0.002_830_446_598_910_725,
+            0.002180090967774554,
+            0.6321954812629876,
+            0.29749648470744955,
+            0.6710928594906017,
+            0.0017313843735950513,
+            0.9066306466142718,
+            0.6175802588176131,
+            0.0034781536836457714,
         ];
         let default_interval = [
-            0.000_772_184_486_707_990_3,
-            0.574_647_381_380_633_3,
-            0.282_377_207_940_779_64,
-            0.611_261_200_442_731_6,
-            0.001_073_803_287_152_239_8,
-            0.905_530_268_033_189_1,
-            0.563_833_195_684_254,
-            0.001_600_134_051_293_08,
+            0.000772184486707981,
+            0.5746473813805483,
+            0.2823772079407803,
+            0.6112612004428217,
+            0.0010738032871522305,
+            0.905530268033341,
+            0.5638331956845201,
+            0.001600134051293084,
         ];
         let default_worst = [
-            0.001_557_323_252_030_769_7,
-            0.624_202_827_105_601_4,
-            0.294_451_670_100_143_67,
-            0.663_637_030_156_907_3,
-            0.001_546_443_189_297_852,
-            0.906_031_012_374_345_1,
-            0.609_637_644_920_852_7,
-            0.002_786_515_725_771_390_3,
+            0.0015573232520307337,
+            0.6242028271055051,
+            0.29445167010014445,
+            0.6636370301570106,
+            0.0015464431892978658,
+            0.9060310123744977,
+            0.6096376449211525,
+            0.0027865157257713773,
         ];
 
         let a = glm_treat(
@@ -2042,6 +2260,7 @@ mod tests {
             &Tested::Coef(vec![1]),
             0.5,
             TreatNull::Interval,
+            false,
         )
         .unwrap();
         let lfc = 1.2_f64.log2();
@@ -2052,6 +2271,7 @@ mod tests {
             &Tested::Coef(vec![1]),
             lfc,
             TreatNull::Interval,
+            false,
         )
         .unwrap();
         let c = glm_treat(
@@ -2061,6 +2281,7 @@ mod tests {
             &Tested::Coef(vec![1]),
             lfc,
             TreatNull::WorstCase,
+            false,
         )
         .unwrap();
         for gene in 0..8 {
@@ -2093,16 +2314,16 @@ mod tests {
         };
 
         let interval = [
-            0.136_036_070_900_815_65,
-            0.528_392_553_392_713_7,
-            0.060_483_368_850_335_27,
-            0.689_127_004_865_843_3,
+            0.13420102289275293,
+            0.5071973910044189,
+            0.06048336885033542,
+            0.6997439046450574,
         ];
         let worst = [
-            0.313_021_256_154_164_54,
-            0.762_143_061_238_379_5,
-            0.079_816_920_784_910_93,
-            0.818_329_089_039_554_8,
+            0.3130212561541673,
+            0.7621430612383706,
+            0.0798169207849112,
+            0.8183290890395541,
         ];
         let log_fc = [
             1.314_710_781_299_474,
@@ -2111,8 +2332,17 @@ mod tests {
             -0.388_058_150_000_178_07,
         ];
 
-        let a = glm_treat(&inp, &fit, None, &contrast, 1.0, TreatNull::Interval).unwrap();
-        let b = glm_treat(&inp, &fit, None, &contrast, 1.0, TreatNull::WorstCase).unwrap();
+        let a = glm_treat(&inp, &fit, None, &contrast, 1.0, TreatNull::Interval, false).unwrap();
+        let b = glm_treat(
+            &inp,
+            &fit,
+            None,
+            &contrast,
+            1.0,
+            TreatNull::WorstCase,
+            false,
+        )
+        .unwrap();
         for gene in 0..4 {
             assert_relative_eq!(a.log_fc[gene], log_fc[gene], max_relative = 1e-10);
             // Gene 3's unshrunk fold change is infinite, so agreement is only as
@@ -2141,24 +2371,24 @@ mod tests {
         let ql = legacy.summary();
 
         let interval = [
-            0.002_095_420_937_924_167_8,
-            0.999_993_018_183_757_4,
-            0.487_393_893_826_179_1,
-            1.000_000_000_000_001,
-            0.005_735_420_883_968_396_5,
-            0.938_980_124_834_262_6,
-            0.999_431_608_175_005_4,
-            0.006_193_294_762_041_081_5,
+            0.0007554592875839796,
+            0.938983351070108,
+            0.4873938938260571,
+            0.9547177021467207,
+            0.005891726450592001,
+            0.9389801248342929,
+            0.906375706218212,
+            0.003213576416811423,
         ];
         let worst = [
-            0.002_095_420_937_924_167_8,
-            0.999_999_963_126_753_1,
-            0.556_398_596_920_132_5,
-            1.000_000_000_000_001,
-            0.012_897_636_268_926_604,
-            0.941_055_590_649_069_9,
-            0.999_988_456_782_335_7,
-            0.006_193_294_762_041_081_5,
+            0.0007554592875839796,
+            0.9999999631267531,
+            0.5563985969200482,
+            0.9999999979100241,
+            0.012897636268907907,
+            0.9410555906490974,
+            0.9999884567823358,
+            0.003213576416811423,
         ];
 
         let a = glm_treat(
@@ -2168,6 +2398,7 @@ mod tests {
             &Tested::Coef(vec![1]),
             1.0,
             TreatNull::Interval,
+            false,
         )
         .unwrap();
         let b = glm_treat(
@@ -2177,6 +2408,7 @@ mod tests {
             &Tested::Coef(vec![1]),
             1.0,
             TreatNull::WorstCase,
+            false,
         )
         .unwrap();
         for gene in 0..8 {
@@ -2186,6 +2418,74 @@ mod tests {
         assert_eq!(a.p_value[0], b.p_value[0]);
         assert_eq!(a.p_value[7], b.p_value[7]);
         assert!(a.df_total.is_some());
+    }
+
+    /// `legacy = true`: the pre-5.0 z-scores and interval integral, on the 5.0
+    /// likelihood ratios.
+    ///
+    /// ```r
+    /// glmTreat(f, coef = 2, lfc = 1, legacy = TRUE)$table$PValue
+    /// glmTreat(f, coef = 2, lfc = 1, null = "worst.case", legacy = TRUE)$table$PValue
+    /// glmTreat(q, coef = 2, lfc = 1, legacy = TRUE)$table$PValue
+    /// ```
+    #[test]
+    fn test_glm_treat_legacy_matches_edger() {
+        let (counts, design, offset) = wide();
+        let dispersion = Recycled::scalar(0.1);
+        let inp = input(&counts, 8, &design, 2, &dispersion, &offset);
+        let fit = fit_of(&inp);
+        let legacy_ql = ql_legacy();
+        let ql = legacy_ql.summary();
+
+        let lrt_interval = [
+            0.025915419120751494,
+            0.8629468558266776,
+            0.3351308468380204,
+            0.9017305570074643,
+            0.005453587125419525,
+            0.9109445635664204,
+            0.8361501634032139,
+            0.02391553614060156,
+        ];
+        let lrt_worst = [
+            0.08460555055633363,
+            0.968617766474666,
+            0.4975000937846574,
+            0.9811640697932479,
+            0.02139438952600341,
+            0.9174712985057307,
+            0.9579716523232243,
+            0.07898171774202271,
+        ];
+        let ql_interval = [
+            0.0007554592875839796,
+            0.9999930181837574,
+            0.4873938938260571,
+            0.9999992844348979,
+            0.005735420883950763,
+            0.9389801248342932,
+            0.9994316081750089,
+            0.003213576416811423,
+        ];
+
+        let tested = Tested::Coef(vec![1]);
+        let a = glm_treat(&inp, &fit, None, &tested, 1.0, TreatNull::Interval, true).unwrap();
+        let b = glm_treat(&inp, &fit, None, &tested, 1.0, TreatNull::WorstCase, true).unwrap();
+        let c = glm_treat(
+            &inp,
+            &fit,
+            Some(&ql),
+            &tested,
+            1.0,
+            TreatNull::Interval,
+            true,
+        )
+        .unwrap();
+        for gene in 0..8 {
+            assert_relative_eq!(a.p_value[gene], lrt_interval[gene], max_relative = 1e-10);
+            assert_relative_eq!(b.p_value[gene], lrt_worst[gene], max_relative = 1e-10);
+            assert_relative_eq!(c.p_value[gene], ql_interval[gene], max_relative = 1e-10);
+        }
     }
 
     /// The quasi-likelihood flavour at a second threshold.
@@ -2204,24 +2504,24 @@ mod tests {
         let ql = legacy.summary();
 
         let interval = [
-            1.156_930_720_415_820_5e-6,
-            9.958_190_513_004_438e-1,
-            4.457_622_253_174_958e-1,
-            9.995_944_678_440_168e-1,
-            2.585_377_345_926_488_7e-3,
-            9.365_161_866_221_516e-1,
-            9.136_827_161_461_856e-1,
-            7.667_539_435_702_798e-5,
+            8.244270529768261e-07,
+            0.8016560424887484,
+            0.44576222531739523,
+            0.8626261771512062,
+            0.0025853773459179556,
+            0.9365161866221828,
+            0.6822652149501544,
+            7.831959721180644e-05,
         ];
         let worst = [
-            1.299_077_183_789_172_9e-6,
-            9.998_319_316_629_676e-1,
-            4.654_945_529_449_657e-1,
-            9.999_928_996_412_859e-1,
-            3.653_055_884_276_585e-3,
-            9.370_713_782_972_866e-1,
-            9.866_427_824_263_567e-1,
-            7.667_539_435_702_798e-5,
+            1.2990771837744159e-06,
+            0.999831931662967,
+            0.46549455294487724,
+            0.999992899641286,
+            0.0036530558842666223,
+            0.937071378297317,
+            0.9866427824263648,
+            7.831959721180644e-05,
         ];
 
         let a = glm_treat(
@@ -2231,6 +2531,7 @@ mod tests {
             &Tested::Coef(vec![1]),
             0.5,
             TreatNull::Interval,
+            false,
         )
         .unwrap();
         let b = glm_treat(
@@ -2240,6 +2541,7 @@ mod tests {
             &Tested::Coef(vec![1]),
             0.5,
             TreatNull::WorstCase,
+            false,
         )
         .unwrap();
         for gene in 0..8 {
@@ -2258,15 +2560,24 @@ mod tests {
         let tested = Tested::Coef(vec![1]);
 
         let lrt = glm_lrt(&inp, &fit, &tested, None).unwrap();
-        let treat = glm_treat(&inp, &fit, None, &tested, 0.0, TreatNull::Interval).unwrap();
+        let treat = glm_treat(&inp, &fit, None, &tested, 0.0, TreatNull::Interval, false).unwrap();
         for gene in 0..8 {
             assert_eq!(treat.p_value[gene], lrt.p_value[gene]);
         }
 
         let legacy = ql_legacy();
         let ql = legacy.summary();
-        let ftest = glm_ql_ftest(&inp, &fit, &ql, &tested, true).unwrap();
-        let treat_ql = glm_treat(&inp, &fit, Some(&ql), &tested, 0.0, TreatNull::Interval).unwrap();
+        let ftest = glm_ql_ftest(&inp, &fit, &ql, &tested, true, None).unwrap();
+        let treat_ql = glm_treat(
+            &inp,
+            &fit,
+            Some(&ql),
+            &tested,
+            0.0,
+            TreatNull::Interval,
+            false,
+        )
+        .unwrap();
         for gene in 0..8 {
             assert_eq!(treat_ql.p_value[gene], ftest.p_value[gene]);
         }
@@ -2281,8 +2592,8 @@ mod tests {
         let fit = fit_of(&inp);
         let tested = Tested::Coef(vec![1]);
 
-        let small = glm_treat(&inp, &fit, None, &tested, 0.25, TreatNull::Interval).unwrap();
-        let large = glm_treat(&inp, &fit, None, &tested, 1.5, TreatNull::Interval).unwrap();
+        let small = glm_treat(&inp, &fit, None, &tested, 0.25, TreatNull::Interval, false).unwrap();
+        let large = glm_treat(&inp, &fit, None, &tested, 1.5, TreatNull::Interval, false).unwrap();
         for gene in 0..8 {
             assert!(
                 large.p_value[gene] >= small.p_value[gene] - 1e-12,
@@ -2434,6 +2745,7 @@ mod tests {
             &Tested::Coef(vec![1]),
             -0.5,
             TreatNull::Interval,
+            false,
         )
         .unwrap_err();
         assert!(matches!(err, EdgeErrors::InvalidArgument(_)));
@@ -2453,7 +2765,7 @@ mod tests {
             fitted: &[0.0; 18],
             average_ql_dispersion: None,
         };
-        let err = glm_ql_ftest(&inp, &fit, &ql, &Tested::Coef(vec![1]), false).unwrap_err();
+        let err = glm_ql_ftest(&inp, &fit, &ql, &Tested::Coef(vec![1]), false, None).unwrap_err();
         assert!(matches!(err, EdgeErrors::LengthMismatch { .. }));
     }
 
@@ -2481,6 +2793,7 @@ mod tests {
             &Tested::Coef(vec![1]),
             1.0,
             TreatNull::Interval,
+            false,
         )
         .unwrap();
         let b = glm_treat(
@@ -2490,6 +2803,7 @@ mod tests {
             &Tested::Coef(vec![1]),
             1.0,
             TreatNull::Interval,
+            false,
         )
         .unwrap();
         for gene in 0..8 {

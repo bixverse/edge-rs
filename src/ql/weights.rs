@@ -99,7 +99,7 @@ pub struct AdjustedDeviance {
 /// ```
 ///
 /// with `(alpha, kappa)` from [`compute_weight`], `d` the unit deviance and `h`
-/// the leverage under working weights `mu / (1 + mu phi w / prior)`.
+/// the leverage under working weights `mu w / (1 + mu phi / prior)`.
 /// Observations with complementary leverage below `THRESHOLD_ZERO` drop out
 /// of both sums.
 ///
@@ -412,7 +412,7 @@ fn validate_prior(prior: &[f64], n_genes: usize) -> Result<(), EdgeErrors> {
 /// Adjusted deviance, degrees of freedom and their ratio for one gene.
 ///
 /// Leverages come from the QR of `sqrt(W) X` with working weight
-/// `mu / (1 + mu phi w / prior)`. edgeR's `qr_hat` uses LINPACK's `dqrdc2`,
+/// `mu w / (1 + mu phi / prior)`. edgeR's `qr_hat` uses LINPACK's `dqrdc2`,
 /// which truncates at the numerical rank; [`hat_diagonal`] does not. The two
 /// differ only for a rank-deficient weighted design with non-negligible column
 /// norms, which needs a tiny non-zero fitted mean. edgeR's GLM returns exact
@@ -450,7 +450,9 @@ fn adjust_one_gene(
     for (sample, &mu_j) in mu.iter().enumerate() {
         let phi = dispersion.get(sample);
         let w = weights.map_or(1.0, |w| w.get(sample));
-        let working = (mu_j / (1.0 + (mu_j * phi * w / prior))).sqrt();
+        // edgeR >= 5.0 treats `w` as a prior weight here; 4.x scaled the
+        // dispersion by it instead.
+        let working = (mu_j * w / (1.0 + mu_j * phi / prior)).sqrt();
         let row = &design[sample * n_coef..(sample + 1) * n_coef];
         let out = &mut weighted_design[sample * n_coef..(sample + 1) * n_coef];
         for (slot, &x) in out.iter_mut().zip(row) {
@@ -723,7 +725,8 @@ mod tests {
     ///               2,2,2,0.5,0.5,0.5, 1,1,1,1,1,1, 1,2,1,0.5,1,1),
     ///             nrow = 6, byrow = TRUE)
     /// wm2 <- edgeR:::.compressWeights(y, w)
-    /// .Call(edgeR:::.cxx_compute_adj_vec, y, mu, X, dm, 1.25, wm2)
+    /// # edgeR 5.0.0
+    /// .Call(edgeR:::.cxx_compute_adj_vec, y, mu, X, dm, 1.25, wm2, 1L)
     /// ```
     #[test]
     fn test_weights_match_edger() {
@@ -756,19 +759,19 @@ mod tests {
             ],
             &[
                 3.954_058_331_932_422_7,
-                3.995_405_261_291_514,
-                6.298_973_859_851_691,
-                1.949_129_177_816_912_6,
+                3.992_993_269_866_231_4,
+                6.928_928_468_829_564,
+                1.949_129_177_816_912,
                 0.0,
-                4.001_941_748_985_114,
+                4.001_941_531_870_951,
             ],
             &[
                 0.025_563_459_544_095_425,
-                0.004_975_455_632_608_117,
-                2.061_402_395_693_523_5,
-                0.048_195_081_267_920_54,
+                0.004_978_461_086_289_517,
+                1.873_986_701_338_041,
+                0.048_195_081_267_920_555,
                 0.0,
-                0.017_791_705_067_030_712,
+                0.017_791_706_032_269_99,
             ],
         );
     }
@@ -1229,8 +1232,9 @@ mod tests {
     /// edgeR. Exactly zero is covered by `test_zero_dispersion_matches_edger`.
     ///
     /// ```r
+    /// # edgeR 5.0.0, which added the trailing nthreads argument
     /// d0 <- edgeR:::.compressDispersions(y, 2^-20)
-    /// .Call(edgeR:::.cxx_compute_adj_vec, y, mu, X, d0, 1.0, wm)
+    /// .Call(edgeR:::.cxx_compute_adj_vec, y, mu, X, d0, 1.0, wm, 1L)
     /// ```
     #[test]
     fn test_near_poisson_dispersion_matches_edger() {
@@ -1240,28 +1244,28 @@ mod tests {
             &[1.0],
             None,
             &[
-                0.360_893_151_979_798_77,
-                0.122_110_248_576_896_45,
-                12.329_306_966_107_474,
-                0.396_987_455_932_764_3,
+                0.36089315196985944,
+                0.12211024857587605,
+                12.329306966107033,
+                0.3969874559327643,
                 0.0,
-                11.686_733_868_487_11,
+                11.686733868483582,
             ],
             &[
-                3.991_092_303_143_825_7,
-                3.999_478_990_707_440_4,
-                4.976_310_706_206_089,
-                1.997_955_076_334_263_3,
+                3.9910923031438257,
+                3.9994789907074404,
+                4.976310706206089,
+                1.9979550763342635,
                 0.0,
-                4.000_035_625_925_281,
+                4.000035625925281,
             ],
             &[
-                0.090_424_656_852_841_87,
-                0.030_531_538_948_101_14,
-                2.477_599_911_663_728_6,
-                0.198_696_887_950_621_38,
+                0.09042465685035149,
+                0.030531538947846004,
+                2.4775999116636402,
+                0.19869688795062135,
                 0.0,
-                2.921_657_445_434_316,
+                2.921657445433434,
             ],
         );
     }

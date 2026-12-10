@@ -10,6 +10,7 @@ pub mod one_group;
 pub mod one_way;
 pub mod ql_fit;
 pub mod test;
+pub mod threshold;
 
 ////////////
 // Consts //
