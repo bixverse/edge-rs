@@ -146,7 +146,7 @@ The `gpu` feature adds `nebula_sparse_gpu`, which runs NEBULA's stage two
 `NebulaFit` out as `nebula_sparse`.
 
 ```toml
-edge-rs = { version = "0.5", features = ["gpu"] }
+edge-rs = { version = "0.6", features = ["gpu"] }
 cubecl = { version = "0.11", features = ["wgpu"] }
 cubecl-utils-rs = "0.2"
 ```
