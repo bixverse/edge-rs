@@ -167,9 +167,65 @@ struct NullDesign<'a> {
     d_cols: &'a [f64],
 }
 
-//////////////
+///////////////
 // Arrowhead //
-//////////////
+///////////////
+
+/// Per-thread scratch for the arrowhead fit, sized for the largest gene.
+struct Scratch {
+    /// Working weights.
+    zw: Vec<f64>,
+    /// Working residuals.
+    dr: Vec<f64>,
+    /// Trial means.
+    nmu: Vec<f64>,
+    /// Gradient.
+    dl: Vec<f64>,
+    /// Step.
+    db: Vec<f64>,
+    /// Trial coefficients.
+    nbt: Vec<f64>,
+    /// Border blocks `b_e`.
+    b: Vec<f64>,
+    /// Diagonal blocks `A_e`.
+    a: Vec<f64>,
+    /// Damped factors.
+    ad: Vec<f64>,
+    /// `A_e^-1 b_e`.
+    u: Vec<f64>,
+    /// `A_e^-1 g_e`.
+    v: Vec<f64>,
+}
+
+impl Scratch {
+    /// Allocates scratch.
+    ///
+    /// ### Params
+    ///
+    /// * `n_max` - Largest exon count
+    /// * `n_samples` - Number of samples
+    /// * `q` - Nuisance columns
+    ///
+    /// ### Returns
+    ///
+    /// Zeroed buffers.
+    fn new(n_max: usize, n_samples: usize, q: usize) -> Self {
+        let (nn, p) = (n_max * n_samples, 1 + n_max * q);
+        Self {
+            zw: vec![0.0; nn],
+            dr: vec![0.0; nn],
+            nmu: vec![0.0; nn],
+            dl: vec![0.0; p],
+            db: vec![0.0; p],
+            nbt: vec![0.0; p],
+            b: vec![0.0; n_max * q],
+            a: vec![0.0; n_max * q * q],
+            ad: vec![0.0; n_max * q * q],
+            u: vec![0.0; n_max * q],
+            v: vec![0.0; n_max * q],
+        }
+    }
+}
 
 /// Fitted means of the null model, `exp(betabar x + D beta_e + offset)`.
 ///
@@ -263,62 +319,6 @@ fn cholesky_solve(l: &[f64], q: usize, x: &mut [f64]) {
             v -= l[k * q + i] * x[k];
         }
         x[i] = v / l[i * q + i];
-    }
-}
-
-/// Per-thread scratch for the arrowhead fit, sized for the largest gene.
-struct Scratch {
-    /// Working weights.
-    zw: Vec<f64>,
-    /// Working residuals.
-    dr: Vec<f64>,
-    /// Trial means.
-    nmu: Vec<f64>,
-    /// Gradient.
-    dl: Vec<f64>,
-    /// Step.
-    db: Vec<f64>,
-    /// Trial coefficients.
-    nbt: Vec<f64>,
-    /// Border blocks `b_e`.
-    b: Vec<f64>,
-    /// Diagonal blocks `A_e`.
-    a: Vec<f64>,
-    /// Damped factors.
-    ad: Vec<f64>,
-    /// `A_e^-1 b_e`.
-    u: Vec<f64>,
-    /// `A_e^-1 g_e`.
-    v: Vec<f64>,
-}
-
-impl Scratch {
-    /// Allocates scratch.
-    ///
-    /// ### Params
-    ///
-    /// * `n_max` - Largest exon count
-    /// * `n_samples` - Number of samples
-    /// * `q` - Nuisance columns
-    ///
-    /// ### Returns
-    ///
-    /// Zeroed buffers.
-    fn new(n_max: usize, n_samples: usize, q: usize) -> Self {
-        let (nn, p) = (n_max * n_samples, 1 + n_max * q);
-        Self {
-            zw: vec![0.0; nn],
-            dr: vec![0.0; nn],
-            nmu: vec![0.0; nn],
-            dl: vec![0.0; p],
-            db: vec![0.0; p],
-            nbt: vec![0.0; p],
-            b: vec![0.0; n_max * q],
-            a: vec![0.0; n_max * q * q],
-            ad: vec![0.0; n_max * q * q],
-            u: vec![0.0; n_max * q],
-            v: vec![0.0; n_max * q],
-        }
     }
 }
 
@@ -491,9 +491,9 @@ fn fit_null(
     dev
 }
 
-/////////////
-// Driver  //
-/////////////
+////////////
+// Driver //
+////////////
 
 /// Likelihood ratios and exon coefficients for one gene.
 ///
