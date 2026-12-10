@@ -1,5 +1,36 @@
 # Changelog
 
+## v0.6.0
+
+Tracks edgeR 5.0.0 and limma 4.0.0.
+
+### Breaking changes
+
+* `glm_treat` uses edgeR 5.0's threshold z-scores and takes a `legacy` flag
+  to keep the old ones. P-values differ.
+* `glm_ql_fit` takes the average QL dispersion from the top genes, as edgeR
+  5.0 does, and observation weights now enter the QL working weight. Results
+  differ.
+* The unit deviance keeps the full `2/3` term, as edgeR 5.0 does. Results
+  differ slightly on large counts at small dispersion.
+* `glm_ql_ftest` takes a `threshold: Option<&FTestThreshold>`; `None` gives
+  the previous test.
+* `FilterParams::new` takes `max_n_samples` and `min_sample_size`. The
+  default is edgeR's stringent preset, which caps the sample requirement at
+  40, so designs with large groups keep more genes.
+* `mglm_levenberg` returns `NaN` coefficients, zero fitted values and zero
+  deviance for an all-zero gene, as edgeR does.
+
+### Features
+
+* `binomial`: `bin_fit`, `bin_ql_fit` and `bin_ql_ftest`, edgeR's
+  quasi-binomial differential proportions.
+* `glm_ql_ftest` tests against a fold-change threshold (TREAT or UPSHOT)
+  through `FTestThreshold`.
+* `FilterParams::preset` with edgeR's stringent, moderate and lenient
+  settings.
+* `splicing_ql::diff_splice_ql`: edgeR 5.0's `diffSplice` for QL fits.
+
 ## v0.5.0
 
 ### Breaking changes
