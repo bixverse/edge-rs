@@ -433,6 +433,34 @@
   
   
     <li class="md-nav__item">
+      <a href="../../vignettes/differential_proportions/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Differential proportions
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
       <a href="../../vignettes/pseudobulk/" class="md-nav__link">
         
   
@@ -1024,6 +1052,10 @@ names become coefficient names.</p>
 &gt;&gt;&gt; fit = edge_rs.glm_ql_fit(counts[keep], design, lib_size=lib, norm_factors=nf)
 &gt;&gt;&gt; edge_rs.top_tags(edge_rs.glm_ql_ftest(fit, coef="treated"))
 </code></pre></div>
+<p>Differential proportions from paired counts (methylation, composition):</p>
+<div class="highlight"><pre><span></span><code>&gt;&gt;&gt; fit = edge_rs.bin_ql_fit(methylated, unmethylated, design)
+&gt;&gt;&gt; edge_rs.top_tags(edge_rs.bin_ql_ftest(fit, coef="treated"))
+</code></pre></div>
 <p>NEBULA on an <code>AnnData</code>, cells x genes as scanpy keeps them, with the
 <code>anndata</code> extra:</p>
 <div class="highlight"><pre><span></span><code>&gt;&gt;&gt; fit = edge_rs.nebula(adata, "donor", "~ condition", genes=hvgs)
@@ -1436,7 +1468,11 @@ annotation of the wrong height.</p>
 <a id="__codelineno-0-9" name="__codelineno-0-9" href="#__codelineno-0-9"></a>    <span class="n">min_total_count</span><span class="p">:</span> <span class="n"><span title="float">float</span></span> <span class="o">=</span> <span class="mf">15.0</span><span class="p">,</span>
 <a id="__codelineno-0-10" name="__codelineno-0-10" href="#__codelineno-0-10"></a>    <span class="n">large_n</span><span class="p">:</span> <span class="n"><span title="float">float</span></span> <span class="o">=</span> <span class="mf">10.0</span><span class="p">,</span>
 <a id="__codelineno-0-11" name="__codelineno-0-11" href="#__codelineno-0-11"></a>    <span class="n">min_prop</span><span class="p">:</span> <span class="n"><span title="float">float</span></span> <span class="o">=</span> <span class="mf">0.7</span><span class="p">,</span>
-<a id="__codelineno-0-12" name="__codelineno-0-12" href="#__codelineno-0-12"></a><span class="p">)</span> <span class="o">-&gt;</span> <span class="n"><span title="numpy.ndarray">ndarray</span></span>
+<a id="__codelineno-0-12" name="__codelineno-0-12" href="#__codelineno-0-12"></a>    <span class="n">max_n_samples</span><span class="p">:</span> <span class="n"><span title="float">float</span></span> <span class="o">=</span> <span class="mf">40.0</span><span class="p">,</span>
+<a id="__codelineno-0-13" name="__codelineno-0-13" href="#__codelineno-0-13"></a>    <span class="n">min_sample_size</span><span class="p">:</span> <span class="n"><span title="float">float</span></span> <span class="o">|</span> <span class="kc">None</span> <span class="o">=</span> <span class="kc">None</span><span class="p">,</span>
+<a id="__codelineno-0-14" name="__codelineno-0-14" href="#__codelineno-0-14"></a>    <span class="n">preset</span><span class="p">:</span> <span class="n"><span title="typing.Literal">Literal</span></span><span class="p">[</span><span class="s2">"stringent"</span><span class="p">,</span> <span class="s2">"moderate"</span><span class="p">,</span> <span class="s2">"lenient"</span><span class="p">]</span>
+<a id="__codelineno-0-15" name="__codelineno-0-15" href="#__codelineno-0-15"></a>    <span class="o">|</span> <span class="kc">None</span> <span class="o">=</span> <span class="kc">None</span><span class="p">,</span>
+<a id="__codelineno-0-16" name="__codelineno-0-16" href="#__codelineno-0-16"></a><span class="p">)</span> <span class="o">-&gt;</span> <span class="n"><span title="numpy.ndarray">ndarray</span></span>
 </code></pre></div>
 
     <div class="doc doc-contents ">
@@ -1603,6 +1639,57 @@ samples are one group.</p>
             </td>
             <td>
                   <code>0.7</code>
+            </td>
+          </tr>
+          <tr class="doc-section-item">
+            <td>
+                <code>max_n_samples</code>
+            </td>
+            <td>
+                  <code><span title="float">float</span></code>
+            </td>
+            <td>
+              <div class="doc-md-description">
+                <p>Cap on the sample requirement: a gene expressed in this
+many samples is kept however large the groups are.</p>
+              </div>
+            </td>
+            <td>
+                  <code>40.0</code>
+            </td>
+          </tr>
+          <tr class="doc-section-item">
+            <td>
+                <code>min_sample_size</code>
+            </td>
+            <td>
+                  <code><span title="float">float</span> | None</code>
+            </td>
+            <td>
+              <div class="doc-md-description">
+                <p>Minimum effective group size. Derived from <code>group</code> or
+<code>design</code> when <code>None</code>.</p>
+              </div>
+            </td>
+            <td>
+                  <code>None</code>
+            </td>
+          </tr>
+          <tr class="doc-section-item">
+            <td>
+                <code>preset</code>
+            </td>
+            <td>
+                  <code><span title="typing.Literal">Literal</span>[&#39;stringent&#39;, &#39;moderate&#39;, &#39;lenient&#39;] | None</code>
+            </td>
+            <td>
+              <div class="doc-md-description">
+                <p>edgeR's named settings. Overrides <code>min_count</code>,
+<code>min_total_count</code>, <code>large_n</code>, <code>min_prop</code> and <code>max_n_samples</code>.</p>
+              </div>
+            </td>
+            <td>
+                  <code>None</code>
             </td>
           </tr>
       </tbody>

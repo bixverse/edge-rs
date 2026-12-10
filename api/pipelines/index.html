@@ -433,6 +433,34 @@
   
   
     <li class="md-nav__item">
+      <a href="../../vignettes/differential_proportions/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Differential proportions
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
       <a href="../../vignettes/pseudobulk/" class="md-nav__link">
         
   
@@ -860,6 +888,10 @@ names become coefficient names.</p>
 &gt;&gt;&gt; nf = edge_rs.calc_norm_factors(counts[keep], lib_size=lib)
 &gt;&gt;&gt; fit = edge_rs.glm_ql_fit(counts[keep], design, lib_size=lib, norm_factors=nf)
 &gt;&gt;&gt; edge_rs.top_tags(edge_rs.glm_ql_ftest(fit, coef="treated"))
+</code></pre></div>
+<p>Differential proportions from paired counts (methylation, composition):</p>
+<div class="highlight"><pre><span></span><code>&gt;&gt;&gt; fit = edge_rs.bin_ql_fit(methylated, unmethylated, design)
+&gt;&gt;&gt; edge_rs.top_tags(edge_rs.bin_ql_ftest(fit, coef="treated"))
 </code></pre></div>
 <p>NEBULA on an <code>AnnData</code>, cells x genes as scanpy keeps them, with the
 <code>anndata</code> extra:</p>
