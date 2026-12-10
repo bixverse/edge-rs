@@ -923,6 +923,32 @@ mod tests {
         assert_eq!(fit.iterations[0], 0);
     }
 
+    /// edgeR's `glmFit` accepts a weights matrix of any shape and reads it
+    /// past its end (`UPSTREAM_DEVIATIONS.md` B6). Here a genes-by-coefficients
+    /// matrix stands in for genes-by-samples, the mistake that hung edgeR.
+    #[test]
+    fn test_rejects_weights_of_the_wrong_shape() {
+        let (counts, design, n_genes, n_samples, n_coef) = fixture();
+        let weights = Recycled::Full(vec![1.0; n_genes * n_coef]);
+        let err = mglm_levenberg(
+            &counts,
+            n_genes,
+            n_samples,
+            &design,
+            n_coef,
+            &Recycled::scalar(0.1),
+            &Recycled::scalar(0.0),
+            Some(&weights),
+            None,
+            None,
+        )
+        .unwrap_err();
+        assert!(matches!(
+            err,
+            EdgeErrors::LengthMismatch { name: "full", .. }
+        ));
+    }
+
     #[test]
     fn test_weights_of_zero_remove_a_sample() {
         let (counts, design, n_genes, n_samples, n_coef) = fixture();

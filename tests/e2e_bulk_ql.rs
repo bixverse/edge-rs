@@ -61,7 +61,7 @@ const TOL_P_VALUE: Tol = Tol::new(1e-3, 1e-300);
 
 /// Everything on the weighted fit. Varying observation weights slow the
 /// Levenberg damping, so the deviance stops further from its optimum and the
-/// adjusted quantities inherit that. Needs `1.4e-4`, bound by `deviance_adj`.
+/// adjusted quantities inherit that. Needs `2.0e-4`, bound by `deviance_adj`.
 const TOL_WEIGHTED: Tol = Tol::new(5e-4, 1e-9);
 
 /// F statistics on the weighted fit and under a two-coefficient threshold,
@@ -70,8 +70,8 @@ const TOL_WEIGHTED: Tol = Tol::new(5e-4, 1e-9);
 const TOL_REFIT_F: Tol = Tol::new(2e-4, 1e-4);
 
 /// P-values on the weighted fit. The F error above lands on genes with small
-/// p-values and large denominator degrees of freedom. Needs `2.4e-3`.
-const TOL_WEIGHTED_P_VALUE: Tol = Tol::new(5e-3, 1e-300);
+/// p-values and large denominator degrees of freedom. Needs `7.1e-4`.
+const TOL_WEIGHTED_P_VALUE: Tol = Tol::new(2e-3, 1e-300);
 
 /// P-values as `log(p)`. Needs `0` beyond a `1e-3` absolute floor (covers `p`
 /// near one).
@@ -503,9 +503,7 @@ fn test_glm_ql_ftest_threshold_matches_edger() {
 #[test]
 fn test_weighted_glm_ql_fit_matches_edger() {
     // Observation weights scale the QL working weight as prior weights from
-    // edgeR 5.0, not the dispersion. The fixture covers the first genes only:
-    // edgeR never returns on the planted all-zero-group rows under varying
-    // weights.
+    // edgeR 5.0, not the dispersion.
     let l = load(&DATASETS[0]);
     let want = common::table("fac_ql_weighted.csv");
     let (w, n_genes, n_samples) = common::matrix("fac_ql_weights.csv");

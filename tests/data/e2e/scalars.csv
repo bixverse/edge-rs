@@ -37,7 +37,7 @@ pois,ql_s2_prior_len,226
 pois,qlf_df_test,1
 fac_trend,common_no_tagwise,0.13071755370648935
 fac_glm,lrt_multi_df_test,2
-fac_wql,average_ql_dispersion,1.2781705511685877
+fac_wql,average_ql_dispersion,1.3070322229421847
 bin,fit_grp_method_oneway,1
 bin,ql_average_ql_dispersion,2.6342457341727163
 bin,ql_df_prior_len,400

@@ -679,21 +679,19 @@ write_num(
 )
 
 # Observation weights enter the QL working weight differently from edgeR 5.0.
-# The dispersion is fixed so only the weighting is under test. Only the first
-# 880 kept genes are used: edgeR's Levenberg loop never returns on the planted
-# all-zero-group rows once the weights vary within a gene (4.10.7 and 5.0.0).
-WQL_GENES <- 880L
+# The dispersion is fixed so only the weighting is under test. The weights must
+# be genes by samples: edgeR does not check the shape (UPSTREAM_DEVIATIONS B6).
 if (!file.exists(file.path(DATA_DIR, "fac_ql_weights.csv"))) {
   set.seed(20260710)
-  write_num(matrix(runif(WQL_GENES * ncol(fac$yf), 0.3, 2), WQL_GENES), "fac_ql_weights.csv")
+  write_num(matrix(runif(length(fac$yf$counts), 0.3, 2), nrow(fac$yf)), "fac_ql_weights.csv")
 }
 fac_w <- read_num("fac_ql_weights.csv")
 dimnames(fac_w) <- NULL
-wsub <- seq_len(WQL_GENES)
+stopifnot(identical(dim(fac_w), dim(fac$yf)))
 wql <- tightQL(
-  y = fac$yf$counts[wsub, ], design = fac_des,
-  dispersion = fac$dd$trended.dispersion[wsub], offset = fac$off, weights = fac_w,
-  AveLogCPM = fac$dd$AveLogCPM[wsub], legacy = FALSE
+  y = fac$yf$counts, design = fac_des,
+  dispersion = fac$dd$trended.dispersion, offset = fac$off, weights = fac_w,
+  AveLogCPM = fac$dd$AveLogCPM, legacy = FALSE
 )
 wqlt <- glmQLFTest(wql, coef = 2)
 put("fac_wql", "average_ql_dispersion", wql$average.ql.dispersion)

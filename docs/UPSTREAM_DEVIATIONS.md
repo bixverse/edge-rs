@@ -39,6 +39,7 @@ checkout.
 | [B3](#b3-exacttestbysmallp-returns-one-p-value-for-every-gene) | `exactTestBySmallP` uses `min` for `pmin` | severe | `exact/mod.rs` |
 | [B4](#b4-binomtest-mishandles-exact-ties) | `binomTest` mishandles exact ties | medium | `exact/mod.rs` |
 | [B5](#b5-nebula-ln-stage-one-stops-on-a-spurious-sigma-bound) | NEBULA-LN stage one stops on a spurious `sigma` bound | high | `sc/nebula.rs` |
+| [B6](#b6-glmfit-reads-a-mis-shaped-weights-matrix-past-its-end) | `glmFit` reads a mis-shaped weights matrix past its end | high | `glm/levenberg.rs` |
 
 ---
 
@@ -179,6 +180,10 @@ by Simes, with no GLM and no offset adjustment.
 wrapper that fits first (as `glm_fit_dge` wraps `glm_fit`). Genes come out in
 first-appearance order. edgeR sorts by gene id, so the two agree on sorted
 input; edgePython's `np.unique` always sorts.
+
+edgeR's newer `diffSplice.DGEGLM` (QL fits only, the arrowhead solver of
+edgeR 5.0) has no edgePython counterpart. `edge-rs` ports it from edgeR as
+`splicing_ql::diff_splice_ql`.
 
 ## Single cell (NEBULA)
 
@@ -364,3 +369,32 @@ projected Newton more often than nebula's L-BFGS, since its first step is longer
 bound and the previous start, and keeps the lowest objective. That fixes every gene
 where nebula finds the interior and the port did not, and also moves genes off the
 bound where nebula stays on it. The second kind disagree with R by design.
+
+### B6. `glmFit` reads a mis-shaped weights matrix past its end
+
+- **Upstream:** edgeR 4.10.7 and 5.0.0, `.compressWeights` and `makeCompressedMatrix` (`R/makeCompressedMatrix.R`), read by `SEXPtocmx2` (`src/object.c:56`)
+- **Ported to:** `src/glm/levenberg.rs`, `mglm_levenberg`, through `Recycled::validate`
+- **Severity:** high. An out-of-bounds read: garbage results, or a fit that never returns
+- **Test:** `test_rejects_weights_of_the_wrong_shape`
+
+`makeCompressedMatrix` checks a row or column vector against `dims`, but a full
+matrix just keeps its own shape (`dims <- xdim`). Nothing downstream compares
+that with `dim(y)`, so the C loop indexes the weights per library of `y` and
+walks off the end of the buffer. Weights built as genes by coefficients instead
+of genes by samples, a 12-sample, 3-coefficient design:
+
+```
+X <- cbind(1, rep(0:1, each = 6), rep(rep(0:1, each = 3), 2))
+y <- rbind(c(0, 0, 0, 0, 0, 0, 40, 55, 38, 61, 47, 52))[c(1, 1), ]
+set.seed(1)
+glmFit(y, X, dispersion = 0.198, offset = 17, weights = matrix(runif(12, 0.3, 2), 1))
+# converges in 20 iterations
+glmFit(y, X, dispersion = 0.198, offset = 17, weights = matrix(runif(6, 0.3, 2), 2, 3))
+# never returns
+```
+
+Without the all-zero group it returns with no warning, and the numbers are
+garbage: a group coefficient of 2.3e-15 where the correctly weighted fit gives
+0.35. `edge-rs` rejects weights whose length is not one, the genes, the
+samples or genes by samples, with `EdgeErrors::LengthMismatch`. Worth reporting
+upstream.
