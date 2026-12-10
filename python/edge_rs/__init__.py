@@ -65,6 +65,7 @@ from edge_rs._pipelines import run_edger_ql, run_limma_voom
 if TYPE_CHECKING:
     from edge_rs._anndata import NebulaFit as NebulaFit
     from edge_rs._anndata import edger as edger
+    from edge_rs._anndata import nebula as nebula
 
 __version__ = version("edge-rs")
 
