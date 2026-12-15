@@ -160,3 +160,41 @@ ax.set_ylabel("log2 FC, NEBULA")
 plt.show()
 
 print(f"{len(common)} genes in common, Spearman rho of the log fold changes: {rho:.3f}")
+
+# %% [markdown]
+# ## Straight from the AnnData: `edger` and `edger_binomial`
+#
+# Two more AnnData entry points. `edge_rs.edger()` runs the quasi-likelihood
+# test on a pseudobulk `AnnData` (one row per sample, summed counts in a layer)
+# and takes `lfc` to test against a fold-change threshold rather than zero. Here
+# the threshold is a doubling, `lfc=1`, and `log_fc` stays the unthresholded
+# estimate.
+
+# %%
+x_pb = sparse.csr_matrix(pb.T)
+pbd = ad.AnnData(
+    X=x_pb,
+    obs=pd.DataFrame(
+        meta, columns=["ind", "stim"], index=[f"{d}_{s}" for d, s in meta]
+    ),
+    var=pd.DataFrame(index=mono.var_names),
+    layers={"sum": x_pb},
+)
+de = edge_rs.edger(pbd, "~ ind + stim", coef="stim[T.stim]", lfc=1.0)
+print(f"{(de['fdr'] < 0.05).sum()} genes with |log2 FC| credibly above 1 at 5% FDR")
+
+# %% [markdown]
+# `edge_rs.edger_binomial()` asks the abundance question: which cell types
+# change in proportion between conditions. It starts from the cells. Name the
+# column that holds the sample of each cell and the one that holds the cell
+# type, and the cells are tallied per sample. The samples, here donor by
+# condition, are the replicates, and the design is a formula over the sample
+# table, so it can only use columns that are constant within a sample. As
+# proportions sum to one, a population that grows pushes the others down.
+
+# %%
+adata.obs["sample"] = adata.obs["ind"] + "_" + adata.obs["stim"].astype(str)
+da = edge_rs.edger_binomial(
+    adata, "~ ind + stim", sample_key="sample", groupby="cell", coef="stim[T.stim]"
+)
+da.sort_values("p_value")

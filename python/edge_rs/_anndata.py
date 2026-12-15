@@ -25,6 +25,8 @@ from formulaic.formula import SimpleFormula
 from scipy import sparse
 
 from edge_rs import _edge_rs
+from edge_rs._binomial import bin_ql_fit, bin_ql_ftest
+from edge_rs._edger import top_tags
 from edge_rs._limma import make_contrasts
 from edge_rs._pipelines import run_edger_ql
 from edge_rs._validate import CONF, Coef, Contrast, tested
@@ -527,6 +529,34 @@ def _counts_pseudobulk(
 
 
 @beartype(conf=CONF)
+def _design_frame(
+    design: str | np.ndarray | pd.DataFrame, obs: pd.DataFrame
+) -> pl.DataFrame:
+    """The design as a polars frame, one row per row of `obs`.
+
+    A formula is evaluated over `obs`, a frame is aligned on its index, an
+    array is taken as is.
+
+    Raises:
+        ValueError: If the design has a different number of rows than `obs`.
+    """
+    if isinstance(design, str):
+        mm, names = _model_matrix(obs, _formula(design))
+    elif isinstance(design, pd.DataFrame):
+        mm = design.reindex(obs.index).to_numpy(dtype=np.float64)
+        names = list(design.columns)
+    else:
+        mm = np.asarray(design, dtype=np.float64)
+        names = [f"coef_{i}" for i in range(mm.shape[1])]
+    if mm.shape[0] != len(obs):
+        raise ValueError(
+            f"The design has {mm.shape[0]} rows but there are {len(obs)} samples. "
+            "One row per sample."
+        )
+    return pl.DataFrame(mm, schema=names, orient="row")
+
+
+@beartype(conf=CONF)
 def edger(
     adata: AnnData,
     design: str | np.ndarray | pd.DataFrame,
@@ -538,8 +568,13 @@ def edger(
     filter: bool = True,
     robust: bool = False,
     legacy: bool = False,
+    lfc: float | Sequence[float] = 0.0,
+    upshot: bool = True,
 ) -> pd.DataFrame:
     """edgeR quasi-likelihood DE on pseudobulk AnnData.
+
+    Pseudobulk the cells first, for example with `scanpy.get.aggregate`, so
+    that the samples, not the cells, are the replicates.
 
     Args:
         adata: Pseudobulk AnnData (e.g., from scanpy.get.aggregate).
@@ -552,44 +587,188 @@ def edger(
         filter: Run filter_by_expr first (default True).
         robust: Robust empirical Bayes.
         legacy: edgeR pre-4.0 pipeline.
+        lfc: Log2 fold-change threshold, one value or one per tested
+            coefficient. Zero tests the point null.
+        upshot: Under a threshold, UPSHOT (edgeR's default) rather than TREAT.
 
     Returns:
         pandas DataFrame: feature_id, log_fc (log2), log_cpm, f_stat, p_value, fdr.
+        `log_fc` is the unthresholded estimate; the p-value tests `lfc`.
     """
     # Get counts and gene names (transposed to gene-major)
     counts, var_names = _counts_pseudobulk(adata, layer)
-    feature_ids = list(var_names)
+    design_matrix = _design_frame(design, pd.DataFrame(adata.obs))
 
-    # Design matrix
-    if isinstance(design, str):
-        formula = _formula(design)
-        mm, names = _model_matrix(pd.DataFrame(adata.obs), formula)
-    elif isinstance(design, pd.DataFrame):
-        mm = design.reindex(adata.obs_names).to_numpy(dtype=np.float64)
-        names = list(design.columns)
-    else:
-        mm = np.asarray(design, dtype=np.float64)
-        names = [f"coef_{i}" for i in range(mm.shape[1])]
-
-    # Validate shapes
-    if counts.shape[1] != mm.shape[0]:
-        raise ValueError(
-            f"Counts has {counts.shape[1]} samples but design has {mm.shape[0]} rows. "
-            "Pseudobulk rows must match design rows (one per sample)."
-        )
-    design_matrix = pl.DataFrame(mm, schema=names, orient="row")
-
-    # Call existing edge-rs pipeline
     res = run_edger_ql(
         counts=counts,
         design=design_matrix,
-        feature_ids=feature_ids,
+        feature_ids=list(var_names),
         coef=coef,
         contrast=contrast,
         norm_method=norm_method,
         filter=filter,
         robust=robust,
         legacy=legacy,
+        lfc=lfc,
+        upshot=upshot,
     )
     # Convert polars to pandas without pyarrow
     return pd.DataFrame(res.to_dicts())
+
+
+##########################################
+# edgeR quasi-binomial on AnnData counts #
+##########################################
+
+
+@beartype(conf=CONF)
+def _population_counts(
+    adata: AnnData, sample_key: str, groupby: str
+) -> tuple[np.ndarray, pd.DataFrame, pd.Index]:
+    """Cells tallied into a `(n_samples, n_populations)` table.
+
+    Returns the table, `adata.obs` reduced to one row per sample (indexed by
+    sample, in sorted order) and the population names.
+
+    Raises:
+        ValueError: On a missing key or a missing label.
+    """
+    obs = pd.DataFrame(adata.obs)
+    for key in (sample_key, groupby):
+        if key not in obs:
+            raise ValueError(f"No obs column {key!r}. Columns are {list(obs)}.")
+        if obs[key].isna().any():
+            raise ValueError(f"obs[{key!r}] has missing values.")
+    # A subset keeps its empty levels; drop them from copies, not from `adata`.
+    samples = pd.Categorical(obs[sample_key]).remove_unused_categories()
+    pops = pd.Categorical(obs[groupby]).remove_unused_categories()
+    table = np.zeros((len(samples.categories), len(pops.categories)))
+    np.add.at(table, (samples.codes, pops.codes), 1.0)
+    first = np.unique(samples.codes, return_index=True)[1]
+    per_sample = obs.iloc[first].set_index(samples.categories[np.unique(samples.codes)])
+    return table, per_sample, pd.Index(pops.categories)
+
+
+@beartype(conf=CONF)
+def edger_binomial(
+    adata: AnnData,
+    design: str | np.ndarray | pd.DataFrame,
+    *,
+    sample_key: str | None = None,
+    groupby: str | None = None,
+    layer: str | None = None,
+    denominator: str | None = None,
+    coef: Coef | None = None,
+    contrast: Contrast | None = None,
+    lor: float | Sequence[float] = 0.0,
+    upshot: bool = True,
+    abundance_trend: bool = False,
+    robust: bool = True,
+    prior_count: float = 1.0,
+) -> pd.DataFrame:
+    """edgeR's quasi-binomial test (`binQLFit`, `binQLFTest`) on AnnData.
+
+    Differential abundance of populations between samples. Each population is
+    tested as successes out of a per-sample denominator, so the samples are the
+    replicates and the cells are only counted. Two inputs:
+
+    - Cells: one row per cell, with `sample_key` (the biological replicate) and
+      `groupby` (the population) in `obs`. Counts are tabulated per sample.
+    - Counts: one row per sample, one variable per population, counts in `X`
+      or `layer`. Leave `sample_key` and `groupby` unset.
+
+    The proportions are compositional: when one population grows the others
+    shrink, so a significant population is relative to the sample total.
+
+    Args:
+        adata: Cells or sample counts, see above.
+        design: Formulaic formula over the sample table, a frame indexed by
+            sample, or a `(n_samples, n_coef)` array. With cells, the columns
+            the formula uses must be constant within a sample. A frame or an
+            array follows the sorted sample names, or the category order if
+            `sample_key` is categorical.
+        sample_key: `obs` column with the sample of each cell.
+        groupby: `obs` column with the population of each cell.
+        layer: Count layer of the counts input. `None` reads `X`. Not allowed
+            with cells.
+        denominator: `obs` column with the total per sample, for example every
+            cell of the sample including unannotated ones. With cells it must
+            be constant within a sample. `None` uses the sum over the
+            populations.
+        coef: Coefficient(s) to test (position, name or sequence).
+        contrast: Contrast weights over the design columns. Exclusive with
+            `coef`.
+        lor: Log2 odds-ratio threshold, one value or one per tested
+            coefficient. Zero tests the point null.
+        upshot: Under a threshold, UPSHOT (edgeR's default) rather than TREAT.
+        abundance_trend: Trend the prior quasi-dispersion on abundance. Off
+            here, against `bin_ql_fit`: with one denominator per sample every
+            population has the same coverage, so there is nothing to trend on.
+        robust: Robust empirical Bayes.
+        prior_count: Shrinks the reported `log_or`; the test is unaffected.
+
+    Returns:
+        `feature_id` (the population), `log_or` (log2 odds ratio, unthresholded),
+        `prop` (proportion of all denominators), `f_stat`, `p_value` and `fdr`.
+
+    Raises:
+        ValueError: If `sample_key` and `groupby` are not given together, on
+            covariates that vary within a sample, on non-integer counts or
+            counts above their denominator.
+    """
+    if (sample_key is None) != (groupby is None):
+        raise ValueError("`sample_key` and `groupby` go together.")
+    if sample_key is not None and groupby is not None:
+        if layer is not None:
+            raise ValueError("`layer` applies to sample counts, not to cells.")
+        table, samples, names = _population_counts(adata, sample_key, groupby)
+        used = (
+            {str(v) for v in _formula(design).required_variables}
+            if isinstance(design, str)
+            else set()
+        )
+        if denominator is not None:
+            used.add(denominator)
+        per_sample = pd.DataFrame(adata.obs).groupby(sample_key, observed=True)
+        varying = [
+            c
+            for c in sorted(used & set(samples.columns))
+            if (per_sample[c].nunique(dropna=False) > 1).any()
+        ]
+        if varying:
+            raise ValueError(
+                f"obs{varying} vary within a sample; the design and the "
+                "denominator are per sample."
+            )
+    else:
+        counts, names = _counts_pseudobulk(adata, layer)
+        table, samples = counts.T.astype(np.float64), pd.DataFrame(adata.obs)
+    if not np.array_equal(table, np.round(table)):
+        raise ValueError("The counts must be integers.")
+    if denominator is None:
+        total = table.sum(axis=1)
+    elif denominator in samples:
+        total = samples[denominator].to_numpy(dtype=np.float64)
+    else:
+        raise ValueError(
+            f"No obs column {denominator!r} for the denominator. "
+            f"Columns are {list(samples)}."
+        )
+    if (total < table.sum(axis=1)).any():
+        raise ValueError("The denominator is below the counts of a sample.")
+
+    fit = bin_ql_fit(
+        np.ascontiguousarray(table.T),
+        np.ascontiguousarray((total[:, None] - table).T),
+        _design_frame(design, samples),
+        abundance_trend=abundance_trend,
+        robust=robust,
+        prior_count=prior_count,
+    )
+    res = bin_ql_ftest(fit, coef=coef, contrast=contrast, lor=lor, upshot=upshot)
+    out = pd.DataFrame(
+        top_tags(res, feature_ids=list(names), sort_by="none").to_dicts()
+    )
+    out = out.rename(columns={"log_fc": "log_or"}).drop(columns="log_cpm")
+    out.insert(2, "prop", table.sum(axis=0) / total.sum())
+    return out

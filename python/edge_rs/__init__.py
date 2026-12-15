@@ -65,6 +65,7 @@ from edge_rs._pipelines import run_edger_ql, run_limma_voom
 if TYPE_CHECKING:
     from edge_rs._anndata import NebulaFit as NebulaFit
     from edge_rs._anndata import edger as edger
+    from edge_rs._anndata import edger_binomial as edger_binomial
     from edge_rs._anndata import nebula as nebula
 
 __version__ = version("edge-rs")
@@ -104,7 +105,7 @@ __all__ = [
 def __getattr__(name: str) -> object:
     # `nebula` imports `anndata` and `formulaic`, an optional extra. Resolving
     # it lazily keeps `import edge_rs` working without them.
-    if name in ("nebula", "NebulaFit", "edger"):
+    if name in ("nebula", "NebulaFit", "edger", "edger_binomial"):
         try:
             from edge_rs import _anndata
         except ImportError as e:

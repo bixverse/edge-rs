@@ -4,6 +4,17 @@ Versions here track the Python package, not the `edge-rs` crate. Each release
 says which crate version it builds against.
 
 
+## 0.4.0
+
+Builds against the `edge-rs` crate at 0.6.0, which tracks edgeR 5.0.0.
+
+- `edger_binomial`: edgeR's quasi-binomial test (`binQLFit`, `binQLFTest`) on
+  AnnData, for differential abundance of populations between samples. Takes
+  cells (`sample_key`, `groupby`) or a sample by population count table, and an
+  optional `obs` column as the per-sample denominator.
+- `edger` and `run_edger_ql` take `lfc` and `upshot`, passed to `glm_ql_ftest`.
+  The default `lfc=0.0` leaves results unchanged.
+
 ## 0.3.0
 
 Builds against the `edge-rs` crate at 0.6.0, which tracks edgeR 5.0.0.

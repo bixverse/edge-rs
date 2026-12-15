@@ -12,7 +12,9 @@ Two ways in, each speaking the dialect of its crowd:
 
 - **Bulk and pseudobulk**: NumPy counts in, polars frames out.
 - **Single cell**: an `AnnData` in, a pandas frame out. NEBULA runs straight on
-  the counts layer, optionally on the GPU.
+  the counts layer, optionally on the GPU. `edger` takes a pseudobulk
+  `AnnData`, and `edger_binomial` tests differential abundance of cell
+  populations from the cells or from sample counts.
 
 Docs, API reference and vignettes: <https://bixverse.github.io/edge-rs/>
 
@@ -20,7 +22,7 @@ Docs, API reference and vignettes: <https://bixverse.github.io/edge-rs/>
 
 ```bash
 uv pip install edge-rs              # bulk: NumPy, polars and beartype
-uv pip install 'edge-rs[anndata]'   # plus NEBULA on AnnData
+uv pip install 'edge-rs[anndata]'   # plus the AnnData functions
 ```
 
 The GPU path is compiled into every wheel. It goes through wgpu (Metal, Vulkan
@@ -144,6 +146,8 @@ where the device has work to do. Measure on your data before you switch.
 | `ebayes`, `top_table` | `limma::eBayes`, `limma::topTable` |
 | `run_edger_ql`, `run_limma_voom` | the above, chained |
 | `nebula` (on `AnnData`) | `nebula::nebula` |
+| `edger` (on pseudobulk `AnnData`) | `edgeR::glmQLFit`, `edgeR::glmQLFTest` |
+| `edger_binomial` (on `AnnData`) | `edgeR::binQLFit`, `edgeR::binQLFTest` |
 
 Not exposed yet: the exact test, `glmFit`/`glmLRT`/`glmTreat` and
 `diffSpliceDGE`. The crate has all of them.

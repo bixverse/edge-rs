@@ -8,6 +8,7 @@ recomputing them after the filter shifts every normalisation factor.
     >>> edge_rs.run_edger_ql(pb.counts.T, design, feature_ids=pb.gene_ids)
 """
 
+from collections.abc import Sequence
 from typing import Literal
 
 import numpy as np
@@ -74,6 +75,8 @@ def run_edger_ql(
     filter: bool = True,
     robust: bool = False,
     legacy: bool = False,
+    lfc: float | Sequence[float] = 0.0,
+    upshot: bool = True,
 ) -> pl.DataFrame:
     """edgeR's quasi-likelihood pipeline in one call.
 
@@ -92,6 +95,9 @@ def run_edger_ql(
         filter: Run `filter_by_expr` first.
         robust: Robust empirical Bayes.
         legacy: edgeR's pre-4.0 pipeline.
+        lfc: Log2 fold-change threshold, see `glm_ql_ftest`. `log_fc` stays the
+            unthresholded estimate.
+        upshot: Under a threshold, UPSHOT rather than TREAT.
 
     Returns:
         `feature_id`, `log_fc`, `log_cpm`, `f_stat`, `p_value` and `fdr`, one
@@ -102,7 +108,7 @@ def run_edger_ql(
     """
     dge, ids = _filter_and_normalise(counts, design, feature_ids, norm_method, filter)
     fit = glm_ql_fit(dge, design, robust=robust, legacy=legacy)
-    res = glm_ql_ftest(fit, coef=coef, contrast=contrast)
+    res = glm_ql_ftest(fit, coef=coef, contrast=contrast, lfc=lfc, upshot=upshot)
     return top_tags(res, feature_ids=ids, sort_by="none")
 
 
