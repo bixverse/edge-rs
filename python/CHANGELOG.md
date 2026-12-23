@@ -4,6 +4,18 @@ Versions here track the Python package, not the `edge-rs` crate. Each release
 says which crate version it builds against.
 
 
+## 0.4.1
+
+Builds against the `edge-rs` crate at 0.6.1, which tracks edgeR 5.0.1 and
+limma 4.0.1.
+
+**Fixes**
+
+- Robust fits judge outliers against the refitted prior, as limma 4.0.1 does.
+  Results differ when outliers are found: `robust=True` in `glm_ql_fit`,
+  `ebayes` and the pipelines, and `bin_ql_fit` and `edger_binomial`, which are
+  robust by default.
+
 ## 0.4.0
 
 Builds against the `edge-rs` crate at 0.6.0, which tracks edgeR 5.0.0.
