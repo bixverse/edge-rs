@@ -56,6 +56,7 @@ use std::sync::OnceLock;
 use common::{Tol, assert_close, assert_close_scalar, assert_eq_usize};
 
 use edge_rs::sc::nebula::{CONV_OUTER_FAILED, NebulaFit, NebulaMethod, NebulaParams, nebula};
+use edge_rs::sc::pml::CONV_CRITICAL_POINT;
 use edge_rs::sc::shrink::{sc_residual_df, shrink_sc_dispersion};
 use edge_rs::sc::test::{ScTested, glm_sc_test, packed_len};
 
@@ -153,7 +154,7 @@ const LN_HL_COEF: Tol = Tol::new(1e-5, 1e-2);
 const LN_HL_SUBJECT: Tol = Tol::new(2.5e-1, 1e-3);
 
 /// Shrunk dispersions from `shrink_sc_dispersion`, against limma's `squeezeVar`
-/// on the same inputs. Needs `7.7e-14`.
+/// on the same inputs. Needs `3.1e-14`.
 ///
 /// The tightest tolerance in the file: the test feeds the crate R's own cell
 /// overdispersions, so only the empirical Bayes step is compared.
@@ -161,7 +162,7 @@ const LN_HL_SUBJECT: Tol = Tol::new(2.5e-1, 1e-3);
 /// limma applied directly is the reference.
 const TOL_SHRINK: Tol = Tol::rel(1e-12);
 
-/// Prior degrees of freedom from that shrinkage. Needs `8.3e-13`.
+/// Prior degrees of freedom from that shrinkage. Needs `6.1e-13`.
 const TOL_SHRINK_DF: Tol = Tol::rel(1e-11);
 
 /// Every tolerance the R-parity check applies to one NEBULA fit.
@@ -900,7 +901,6 @@ fn test_shrink_sc_dispersion_matches_limma_squeeze_var() {
         .map(|v| *v as i32)
         .collect();
     let covariate: Vec<f64> = nebula_fixture.column("logFC_int").to_vec();
-    let n = dispersion.len();
 
     let shrunk = shrink_sc_dispersion(
         &dispersion,
@@ -926,8 +926,8 @@ fn test_shrink_sc_dispersion_matches_limma_squeeze_var() {
         "usable gene count"
     );
     assert!(
-        want_ids.len() < n,
-        "some genes must be excluded, or the filter is inert"
+        convergence.contains(&CONV_CRITICAL_POINT),
+        "no gene stopped at a critical point, so A22 is not exercised"
     );
 
     let mut phi_raw = Vec::with_capacity(want_ids.len());

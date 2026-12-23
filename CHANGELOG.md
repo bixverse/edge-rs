@@ -1,5 +1,21 @@
 # Changelog
 
+## v0.6.1
+
+Tracks edgeR 5.0.1 and limma 4.0.1.
+
+### Fixes
+
+* Robust empirical Bayes with unequal residual degrees of freedom judges
+  outliers against the refitted prior, as limma 4.0.1 does. Results differ
+  when outliers are found: `glm_ql_fit` and `ebayes` with `robust` set, and
+  `bin_ql_fit`, which is robust by default.
+* `fit_f_dist_unequal_df1` uses a supplied `span` in both robust passes.
+  Results differ only with a covariate and an explicit `span`.
+* `shrink_sc_dispersion` counts genes that converged at a critical point
+  (code -10) as converged, instead of giving them the median prior. Shrunk
+  dispersions differ.
+
 ## v0.6.0
 
 Tracks edgeR 5.0.0 and limma 4.0.0.

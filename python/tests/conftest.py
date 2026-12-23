@@ -1,4 +1,4 @@
-"""Shared fixtures: the committed edgeR 5.0.0 / limma 4.0.0 parity tables.
+"""Shared fixtures: the committed edgeR 5.0.1 / limma 4.0.1 parity tables.
 
 They live with the Rust E2E suites in `tests/data/e2e` at the repository root
 and are written by `tests/r/generate_fixtures.R`. The tolerances in the tests

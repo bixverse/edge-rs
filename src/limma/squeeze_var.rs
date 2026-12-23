@@ -638,7 +638,7 @@ pub struct UnequalDf1Fit {
 
 /// Fits a scaled F prior by maximum likelihood, with per-gene `df1`.
 ///
-/// Port of limma 3.66's `fitFDistUnequalDF1`. Where [`fit_f_dist`] needs one
+/// Port of limma 4.0.1's `fitFDistUnequalDF1`. Where [`fit_f_dist`] needs one
 /// shared `df_g` to invert `trigamma` against, this maximises the marginal log
 /// likelihood of the scaled F directly, so every gene may carry its own `df_g`.
 ///
@@ -655,9 +655,10 @@ pub struct UnequalDf1Fit {
 ///
 /// With `robust` set the fit runs twice: the second pass uses the
 /// Benjamini-Hochberg adjusted two-sided F p-values as prior weights, holding
-/// out likely outliers. Each gene then gets its own `df2`, interpolated between
-/// the fitted `df2` and a much smaller `df2_outlier`, made monotone in the tail
-/// probability.
+/// out likely outliers. F statistics and tail probabilities are then recomputed
+/// against the refitted prior, as limma does from 4.0.1 on. Each gene gets its
+/// own `df2`, interpolated between the fitted `df2` and a much smaller
+/// `df2_outlier`, made monotone in the tail probability.
 ///
 /// ### Precision limit
 ///
@@ -1414,20 +1415,7 @@ fn unequal_df1_inner(
 
     // Two-sided F p-values against the prior just fitted. Genes far into either
     // tail are held out of the second pass in proportion to their FDR.
-    let f_stat: Vec<f64> = (0..n).map(|g| x[g] / at(&s20, g)).collect();
-    // Elementwise, so the fork is exactly reproducible. The likelihood sum above
-    // is deliberately not forked: a tree reduction reassociates it and moves
-    // `df2` in the last digits.
-    let right_p: Vec<f64> = if n >= PARALLEL_THRESHOLD {
-        (0..n)
-            .into_par_iter()
-            .map(|g| f_sf(f_stat[g], df1[g], df2))
-            .collect::<Result<_, _>>()?
-    } else {
-        (0..n)
-            .map(|g| f_sf(f_stat[g], df1[g], df2))
-            .collect::<Result<_, _>>()?
-    };
+    let (f_stat, right_p) = f_stat_right_tail(&x, &df1, &s20, df2)?;
     let mut left_p: Vec<f64> = right_p.iter().map(|&p| 1.0 - p).collect();
     if left_p.iter().copied().fold(f64::INFINITY, f64::min) < LEFT_TAIL_SWITCH {
         for g in 0..n {
@@ -1452,11 +1440,13 @@ fn unequal_df1_inner(
         });
     }
 
-    // limma leaves `span` out of this call: a supplied span applies to the first
-    // pass only, the second uses chooseLowessSpan.
-    let outpw = unequal_df1_inner(&x, &df1, covariate, None, false, Some(fdr))?;
+    let outpw = unequal_df1_inner(&x, &df1, covariate, span, false, Some(fdr))?;
     let scale = outpw.scale;
     df2 = outpw.df2;
+
+    // The outlier probabilities are judged against the refitted prior, not the
+    // one the outliers themselves distorted.
+    let (f_stat, right_p) = f_stat_right_tail(&x, &df1, &scale, df2)?;
 
     // A gene sitting exactly where the uniform order statistics put it gives 1
     // and keeps the full prior.
@@ -1516,6 +1506,43 @@ fn unequal_df1_inner(
         df2_outlier: Some(df2_outlier),
         df2_shrunk: Some(df2_shrunk),
     })
+}
+
+/// F statistics against a prior scale and their upper tail probabilities.
+///
+/// Elementwise, so forking over rayon is exactly reproducible. The likelihood
+/// sum in [`unequal_df1_inner`] is deliberately not forked: a tree reduction
+/// reassociates it and moves `df2` in the last digits.
+///
+/// ### Params
+///
+/// * `x` - Genewise variances
+/// * `df1` - Residual degrees of freedom, one per gene
+/// * `scale` - Prior scale, length one or one per gene
+/// * `df2` - Prior degrees of freedom
+///
+/// ### Returns
+///
+/// `(f_stat, right_p)`, one of each per gene.
+fn f_stat_right_tail(
+    x: &[f64],
+    df1: &[f64],
+    scale: &[f64],
+    df2: f64,
+) -> Result<(Vec<f64>, Vec<f64>), EdgeErrors> {
+    let n = x.len();
+    let f_stat: Vec<f64> = (0..n).map(|g| x[g] / at(scale, g)).collect();
+    let right_p: Vec<f64> = if n >= PARALLEL_THRESHOLD {
+        (0..n)
+            .into_par_iter()
+            .map(|g| f_sf(f_stat[g], df1[g], df2))
+            .collect::<Result<_, _>>()?
+    } else {
+        (0..n)
+            .map(|g| f_sf(f_stat[g], df1[g], df2))
+            .collect::<Result<_, _>>()?
+    };
+    Ok((f_stat, right_p))
 }
 
 /// Zeroes the flagged prior weights, creating the vector if there was none.
@@ -3716,8 +3743,9 @@ mod tests {
     // fitFDistUnequalDF1 //
     // ------------------ //
     //
-    // References come from limma 3.66 under R 4.5, generated with the command in
-    // the doc comment above each. Fixtures:
+    // References come from limma 3.66 under R 4.5, the robust ones from limma
+    // 4.0.1 under R 4.6, generated with the command in the doc comment above
+    // each. Fixtures:
     //
     //   i <- 1:24; xa <- (((i*37) %% 97)+1)/64;  ca <- ((i*53) %% 101)/8
     //   dfa <- rep(c(2,4,7,11),6)
@@ -3997,11 +4025,12 @@ mod tests {
 
     /// `Rscript -e '... r <- limma:::fitFDistUnequalDF1(xb, df1=dfb, robust=TRUE);
     ///  cat(sprintf("%.17g %.17g %.17g", r$scale, r$df2, r$df2.outlier), "\n");
-    ///  cat(sprintf("%.17g", unique(r$df2.shrunk)), sep=",")'`
+    ///  cat(sprintf("%.17g", r$df2.shrunk[c(7,23,31)]), sep=",")'`
     const B_ROBUST_UNEQ_SCALE: f64 = 1.8836705716043158;
     const B_ROBUST_UNEQ_DF2: f64 = 5.139905765416566;
-    const B_ROBUST_UNEQ_OUTLIER: f64 = 0.31992093620075585;
-    const B_ROBUST_UNEQ_SHRUNK_OUTLIER: f64 = 2.1424687001362597;
+    const B_ROBUST_UNEQ_OUTLIER: f64 = 0.3020135425100416;
+    const B_ROBUST_UNEQ_SHRUNK_OUTLIERS: [f64; 3] =
+        [0.5251216322075335, 0.5251216322075335, 0.6934911102846664];
 
     #[test]
     fn test_fit_f_dist_unequal_df1_robust_matches_limma() {
@@ -4018,13 +4047,12 @@ mod tests {
             max_relative = UNEQUAL_FLAT_TOL
         );
         // The three planted outliers are the only genes shrunk off the shared
-        // prior, and the monotonicity pass levels them at a common value.
+        // prior.
         let shrunk = fit.df2_shrunk.unwrap();
         for (i, &v) in shrunk.iter().enumerate() {
-            let want = if [6, 22, 30].contains(&i) {
-                B_ROBUST_UNEQ_SHRUNK_OUTLIER
-            } else {
-                B_ROBUST_UNEQ_DF2
+            let want = match [6, 22, 30].iter().position(|&o| o == i) {
+                Some(k) => B_ROBUST_UNEQ_SHRUNK_OUTLIERS[k],
+                None => B_ROBUST_UNEQ_DF2,
             };
             assert_relative_eq!(v, want, max_relative = UNEQUAL_FLAT_TOL);
         }
@@ -4032,8 +4060,9 @@ mod tests {
 
     /// Same command with `covariate=cb`.
     const B_ROBUST_UNEQ_TREND_DF2: f64 = 5.203801107375211;
-    const B_ROBUST_UNEQ_TREND_OUTLIER: f64 = 0.35604121424293306;
-    const B_ROBUST_UNEQ_TREND_SHRUNK_OUTLIER: f64 = 2.4117706409509885;
+    const B_ROBUST_UNEQ_TREND_OUTLIER: f64 = 0.32657149811513625;
+    const B_ROBUST_UNEQ_TREND_SHRUNK_OUTLIERS: [f64; 3] =
+        [0.6729137209779581, 0.6729137209779581, 0.6729137209779581];
     const B_ROBUST_UNEQ_TREND_SCALE_HEAD: [f64; 4] = [
         1.7738825995062002,
         1.7039177845915112,
@@ -4069,10 +4098,9 @@ mod tests {
         );
         let shrunk = fit.df2_shrunk.unwrap();
         for (i, &v) in shrunk.iter().enumerate() {
-            let want = if [6, 22, 30].contains(&i) {
-                B_ROBUST_UNEQ_TREND_SHRUNK_OUTLIER
-            } else {
-                B_ROBUST_UNEQ_TREND_DF2
+            let want = match [6, 22, 30].iter().position(|&o| o == i) {
+                Some(k) => B_ROBUST_UNEQ_TREND_SHRUNK_OUTLIERS[k],
+                None => B_ROBUST_UNEQ_TREND_DF2,
             };
             assert_relative_eq!(v, want, max_relative = UNEQUAL_FLAT_TOL);
         }
@@ -4223,16 +4251,16 @@ mod tests {
 
     /// `Rscript -e '... r <- limma:::fitFDistUnequalDF1(xb, df1=dfb, covariate=cb,
     ///  span=0.5, robust=TRUE); cat(sprintf("%.17g %.17g", r$df2, r$df2.outlier), "\n");
-    ///  cat(sprintf("%.17g", sort(unique(r$df2.shrunk))), sep=",")'`
-    const B_ROBUST_SPAN_05_DF2: f64 = 5.169786259019881;
-    const B_ROBUST_SPAN_05_OUTLIER: f64 = 0.35610213377147193;
-    const B_ROBUST_SPAN_05_SHRUNK_OUTLIER: f64 = 2.207052068686688;
+    ///  cat(sprintf("%.17g", r$df2.shrunk[c(7,23,31)]), sep=",")'`
+    const B_ROBUST_SPAN_05_DF2: f64 = 6.237080432534725;
+    const B_ROBUST_SPAN_05_OUTLIER: f64 = 0.33144625247427134;
+    const B_ROBUST_SPAN_05_SHRUNK_OUTLIERS: [f64; 3] =
+        [0.9887441737451903, 0.5284970137235244, 0.5587859867571523];
 
     #[test]
-    fn test_fit_f_dist_unequal_df1_robust_drops_the_span_in_the_recursion() {
-        // limma leaves `span` out of the `Recall`, so the second pass uses
-        // chooseLowessSpan while the first used 0.5. Passing it through, as
-        // edgePython does, gives a different `df2`.
+    fn test_fit_f_dist_unequal_df1_robust_keeps_the_span_in_the_recursion() {
+        // limma before 4.0.1 left `span` out of the `Recall`, so its second pass
+        // fell back to chooseLowessSpan and gave a different `df2`.
         let fit = fit_f_dist_unequal_df1(
             &fixture_b(),
             &df_b(),
@@ -4254,10 +4282,9 @@ mod tests {
         );
         let shrunk = fit.df2_shrunk.unwrap();
         for (i, &v) in shrunk.iter().enumerate() {
-            let want = if [6, 22, 30].contains(&i) {
-                B_ROBUST_SPAN_05_SHRUNK_OUTLIER
-            } else {
-                B_ROBUST_SPAN_05_DF2
+            let want = match [6, 22, 30].iter().position(|&o| o == i) {
+                Some(k) => B_ROBUST_SPAN_05_SHRUNK_OUTLIERS[k],
+                None => B_ROBUST_SPAN_05_DF2,
             };
             assert_relative_eq!(v, want, max_relative = UNEQUAL_FLAT_TOL);
         }
@@ -4349,9 +4376,9 @@ mod tests {
     ///  cat(sprintf("%.17g %.17g %.17g %.17g %.17g", r$df2, r$df2.outlier,
     ///  min(r$df2.shrunk), sum(r$df2.shrunk), sum(r$scale)))'`
     const L_ROBUST_DF2: f64 = 123.71294709048462;
-    const L_ROBUST_OUTLIER: f64 = 5.540757379149584;
-    const L_ROBUST_SHRUNK_MIN: f64 = 92.75014611625062;
-    const L_ROBUST_SHRUNK_SUM: f64 = 61510.817250394095;
+    const L_ROBUST_OUTLIER: f64 = 7.063057207631251;
+    const L_ROBUST_SHRUNK_MIN: f64 = 102.80369223430867;
+    const L_ROBUST_SHRUNK_SUM: f64 = 67548.52096592957;
     const L_ROBUST_SCALE_SUM: f64 = 4771.896665776024;
 
     #[test]
@@ -4498,7 +4525,7 @@ mod tests {
         2.1948422439427717,
         2.260546959807817,
         2.6729798933216284,
-        31.948405740377268,
+        37.652149730324,
         1.0680857573950386,
         1.6674043437700605,
         1.8793951020857094,
@@ -4514,7 +4541,7 @@ mod tests {
         3.1793867467514705,
         1.3334017056128773,
         1.4325221128460657,
-        47.72365777520489,
+        56.42021039886943,
         2.0526302602037374,
         2.185684299531207,
         2.57281870607826,
@@ -4522,7 +4549,7 @@ mod tests {
         0.9258737736560045,
         1.5925416834934505,
         1.7792339148423408,
-        20.116966714256552,
+        23.155980289432964,
         2.5449025116080866,
         2.4448242774117803,
         0.9856491236064219,

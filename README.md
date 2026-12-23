@@ -224,8 +224,8 @@ No prior weights in the binomial fits. No plots, no enrichment. NEBULA is
 ## Parity
 
 The end-to-end suites gate against committed CSV fixtures from
-`tests/r/generate_fixtures.R`, run under R 4.6.1 with edgeR 5.0.0, limma
-4.0.0, statmod 1.5.2 and nebula 1.5.9. CI never runs the R. Every tolerance
+`tests/r/generate_fixtures.R`, run under R 4.6.1 with edgeR 5.0.1, limma
+4.0.1, statmod 1.5.2 and nebula 1.5.9. CI never runs the R. Every tolerance
 records the worst error actually measured:
 
 ```sh
