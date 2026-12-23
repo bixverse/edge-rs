@@ -35,6 +35,7 @@ checkout.
 | [A19](#a19-glm_sc_test-drops-the-off-diagonal-covariance) | Single-cell contrasts drop covariance | high | `sc/test.rs` |
 | [A20](#a20-nebula-has-no-marginal-likelihood-hessian) | NEBULA has no marginal Hessian | highest | `sc/ptmg.rs`, `sc/nebula.rs` |
 | [A21](#a21-_opt_pml_nb-adds-a-ridge-a-floor-and-a-clamp) | `_opt_pml_nb` ridge, floor and clamp | high | `sc/pml.rs` |
+| [A22](#a22-shrink_sc_disp-drops-genes-converged-at-a-critical-point) | `shrink_sc_disp` drops converged genes | medium | `sc/shrink.rs` |
 | [B2](#b2-fitfdistrobustly-stops-its-root-solve-early) | `fitFDistRobustly` stops `uniroot` early | low | `limma/squeeze_var.rs` |
 | [B3](#b3-exacttestbysmallp-returns-one-p-value-for-every-gene) | `exactTestBySmallP` uses `min` for `pmin` | severe | `exact/mod.rs` |
 | [B4](#b4-binomtest-mishandles-exact-ties) | `binomTest` mishandles exact ties | medium | `exact/mod.rs` |
@@ -260,6 +261,19 @@ uses `numeric::gamma`, bit-identical to base R there.
 Kept on purpose: `sec_ord` in the C++ recomputes `vw` at the final iterate
 *after* `logdet` was taken from the previous one. The outer objective is
 calibrated against that, so both ports keep it.
+
+### A22. `shrink_sc_disp` drops genes converged at a critical point
+
+- **Upstream:** `edgepython/sc_fit.py:1394` (`shrink_sc_disp`)
+- **Ported to:** `src/sc/shrink.rs`, `shrink_sc_dispersion`
+- **Severity:** medium. The affected genes lose their own shrunk dispersion.
+- **Test:** `test_critical_point_counts_as_converged`
+
+edgePython counts only code `1` as converged. nebula's `-10` is a critical
+point: no step improves the objective and the gradient is below 0.01. Those
+genes were left out of the prior and handed its median instead of their own
+estimate. nebula 1.5.9 itself returns `-10` for 6 of the 298 genes in the `sc`
+fixture. `edge-rs` accepts both codes.
 
 ---
 

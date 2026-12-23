@@ -15,6 +15,9 @@ limma 4.0.1.
   Results differ when outliers are found: `robust=True` in `glm_ql_fit`,
   `ebayes` and the pipelines, and `bin_ql_fit` and `edger_binomial`, which are
   robust by default.
+- NEBULA genes with convergence code -10 keep their own shrunk overdispersion
+  instead of the median prior. `cell_overdispersion_shrunk` differs; fold
+  changes and p-values don't.
 
 ## 0.4.0
 

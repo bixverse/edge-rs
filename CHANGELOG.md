@@ -12,6 +12,9 @@ Tracks edgeR 5.0.1 and limma 4.0.1.
   `bin_ql_fit`, which is robust by default.
 * `fit_f_dist_unequal_df1` uses a supplied `span` in both robust passes.
   Results differ only with a covariate and an explicit `span`.
+* `shrink_sc_dispersion` counts genes that converged at a critical point
+  (code -10) as converged, instead of giving them the median prior. Shrunk
+  dispersions differ.
 
 ## v0.6.0
 

@@ -16,6 +16,7 @@
 use crate::errors::EdgeErrors;
 use crate::limma::squeeze_var::{SqueezeVarParams, squeeze_var};
 use crate::numeric::stats::median as numeric_median;
+use crate::sc::pml::{CONV_CRITICAL_POINT, CONV_SUCCESS};
 
 ////////////
 // Consts //
@@ -104,7 +105,8 @@ pub fn sc_residual_df(n_cells: usize, n_coef: usize, n_subjects: usize) -> f64 {
 /// ### Params
 ///
 /// * `dispersion` - Per-gene cell-level dispersion from the NEBULA fit
-/// * `convergence` - Per-gene convergence code; only `1` counts as converged
+/// * `convergence` - Per-gene convergence code; [`CONV_SUCCESS`] and
+///   [`CONV_CRITICAL_POINT`] count as converged
 /// * `covariate` - Per-gene covariate for a trended prior, or `None` for a
 ///   constant one. edgePython uses `log2(mean count per cell + 0.5)`.
 /// * `df_residual` - Residual degrees of freedom, see [`sc_residual_df`]
@@ -159,7 +161,9 @@ pub fn shrink_sc_dispersion(
 
     // Converged and finite phi to contribute to the prior.
     let usable: Vec<usize> = (0..n_genes)
-        .filter(|&g| convergence[g] == 1 && phi_raw[g].is_finite())
+        .filter(|&g| {
+            matches!(convergence[g], CONV_SUCCESS | CONV_CRITICAL_POINT) && phi_raw[g].is_finite()
+        })
         .collect();
 
     if usable.len() < MIN_GENES_FOR_PRIOR {
@@ -299,6 +303,15 @@ mod tests {
         convergence[3] = -20;
         let out = shrink_sc_dispersion(&dispersion, &convergence, None, 93.0, None).unwrap();
         assert_relative_eq!(out.phi_post[3], out.phi_prior[3]);
+    }
+
+    #[test]
+    fn test_critical_point_counts_as_converged() {
+        let (dispersion, mut convergence) = fixture();
+        let want = shrink_sc_dispersion(&dispersion, &convergence, None, 93.0, None).unwrap();
+        convergence[3] = CONV_CRITICAL_POINT;
+        let got = shrink_sc_dispersion(&dispersion, &convergence, None, 93.0, None).unwrap();
+        assert_eq!(got.phi_post, want.phi_post);
     }
 
     #[test]

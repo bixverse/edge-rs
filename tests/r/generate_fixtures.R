@@ -1571,7 +1571,8 @@ if (requireNamespace("nebula", quietly = TRUE)) {
   n_sub <- length(unique(meta_big$subject))
   df_res <- n_cells - n_coef - (n_sub - 1)
 
-  ok <- sc_big$convergence == 1 & is.finite(1 / sc_big$overdispersion$Cell) &
+  # -10 is nebula's critical point: converged, see UPSTREAM_DEVIATIONS A22.
+  ok <- sc_big$convergence %in% c(1, -10) & is.finite(1 / sc_big$overdispersion$Cell) &
     sc_big$overdispersion$Cell > 0
   phi <- pmax(1 / sc_big$overdispersion$Cell[ok], 1e-8)
 
