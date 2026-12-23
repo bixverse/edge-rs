@@ -1,8 +1,8 @@
 //! Fixture loading and comparison for the end-to-end parity tests.
 //!
 //! Every fixture under `tests/data/e2e` is written by
-//! `tests/r/generate_fixtures.R` against edgeR `4.8.2`, limma `3.66` and nebula
-//! `1.5.8`. CI never runs the R; the files are committed.
+//! `tests/r/generate_fixtures.R` against edgeR `5.0.1`, limma `4.0.1` and nebula
+//! `1.5.9`. CI never runs the R; the files are committed.
 //!
 //! [`assert_close`] scans the whole vector and reports the worst *failing* pair
 //! and the failure count, not just the first miss. With `EDGE_RS_TOL_REPORT` set

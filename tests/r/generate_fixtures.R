@@ -2,7 +2,7 @@
 #
 # Reference fixtures for the end-to-end parity tests in tests/e2e_*.rs.
 #
-# Generated against R 4.6.1 with edgeR 5.0.0, limma 4.0.0, statmod 1.5.2 and
+# Generated against R 4.6.1 with edgeR 5.0.1, limma 4.0.1, statmod 1.5.2 and
 # nebula 1.5.9. CI never runs this: the outputs are committed and the Rust side
 # reads them. Run it by hand after an upstream bump and inspect the diff.
 #
@@ -592,6 +592,49 @@ pois_des <- read_num("pois_design.csv")
 fac <- run_core("fac", fac_counts, fac_des, fac_des_grp, fac_grp, 2, c("A", "B"))
 unbal <- run_core("unbal", unbal_counts, unbal_des, unbal_des_grp, unbal_grp, 2, c("g1", "g3"))
 pois <- run_core("pois", pois_counts, pois_des, pois_des, pois_grp, 2, c("ctl", "trt"))
+
+#########################
+# Robust QL on outliers #
+#########################
+
+# Dataset "outlier". 400 genes by 12 samples, two groups of six, the last 20
+# genes far more variable than the rest. The bulk sets above flag no outlier
+# under robust = TRUE, so none of them reaches the second pass of
+# fitFDistUnequalDF1, which limma 4.0.1 changed.
+make_outlier <- function() {
+  set.seed(20261223)
+  ng <- 400L
+  grp <- rep(0:1, each = 6)
+  mu <- exp(runif(ng, log(3), log(300)))
+  lfc <- c(rnorm(40, 0, 1.5), rep(0, ng - 40))
+  disp <- rep(c(0.1, 1.5), c(ng - 20, 20))
+  matrix(rnbinom(ng * 12, mu = mu * exp(outer(lfc, grp)), size = 1 / disp), ng, 12)
+}
+
+if (!file.exists(file.path(DATA_DIR, "outlier_counts.csv"))) {
+  write_int(make_outlier(), "outlier_counts.csv")
+  write_num(cbind(Int = 1, trt = rep(0:1, each = 6)), "outlier_design.csv")
+  cat("wrote outlier inputs\n")
+}
+
+out_counts <- read_int("outlier_counts.csv")
+out_des <- read_num("outlier_design.csv")
+dimnames(out_counts) <- NULL
+out_off <- log(colSums(out_counts))
+out_alc <- aveLogCPM(out_counts, offset = out_off)
+out_ql <- tightQL(
+  y = out_counts, design = out_des, dispersion = NULL, offset = out_off,
+  AveLogCPM = out_alc, robust = TRUE, legacy = FALSE
+)
+stopifnot(length(out_ql$df.prior) == nrow(out_counts))
+out_qlt <- glmQLFTest(out_ql, coef = 2)
+write_num(
+  cbind(
+    ave_log_cpm = out_alc, s2_prior = out_ql$s2.prior, df_prior = out_ql$df.prior,
+    s2_post = out_ql$s2.post, F = out_qlt$table$F, PValue = out_qlt$table$PValue
+  ),
+  "outlier_ql.csv"
+)
 
 ##########################################
 # Factorial extras: sweeps and contrasts #

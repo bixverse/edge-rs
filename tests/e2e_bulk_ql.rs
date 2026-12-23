@@ -376,6 +376,74 @@ fn test_glm_ql_ftest_matches_edger() {
     }
 }
 
+#[test]
+fn test_robust_ql_fit_with_outliers_matches_edger() {
+    // Outliers are judged against the refitted prior from limma 4.0.1 on.
+    let counts_t = common::table("outlier_counts.csv");
+    let (n_genes, n_samples) = (counts_t.n_rows(), counts_t.n_cols());
+    let counts = counts_t.row_major_counts();
+    let (design, _, n_coef) = common::matrix("outlier_design.csv");
+    let want = common::table("outlier_ql.csv");
+    let ave_log_cpm = want.column("ave_log_cpm");
+
+    let lib_size = |s: usize| counts.iter().skip(s).step_by(n_samples).sum::<f64>();
+    let offset = Recycled::by_sample((0..n_samples).map(|s| lib_size(s).ln()).collect());
+
+    let fit = glm_ql_fit(
+        &counts,
+        n_genes,
+        n_samples,
+        &design,
+        n_coef,
+        None,
+        &offset,
+        None,
+        ave_log_cpm,
+        Some(QlFitParams {
+            robust: true,
+            ..Default::default()
+        }),
+    )
+    .expect("glm_ql_fit failed");
+
+    assert_eq!(fit.df_prior.len(), n_genes, "no outlier was found");
+    for (got, column, tol) in [
+        (&fit.s2_prior, "s2_prior", TOL_S2),
+        (&fit.df_prior, "df_prior", TOL_DF_PRIOR),
+        (&fit.s2_post, "s2_post", TOL_S2),
+    ] {
+        assert_close(got, want.column(column), tol, &format!("outlier/{column}"));
+    }
+
+    let input = GlmTestInput {
+        counts: &counts,
+        n_genes,
+        n_samples,
+        design: &design,
+        n_coef,
+        dispersion: &fit.dispersion,
+        offset: &offset,
+        weights: None,
+        log_cpm: Some(ave_log_cpm),
+    };
+    let got = glm_ql_ftest(
+        &input,
+        &fit.as_glm_fit(),
+        &fit.ql_summary(),
+        &Tested::Coef(vec![1]),
+        false,
+        None,
+    )
+    .expect("glm_ql_ftest failed");
+    assert_close(&got.statistic, want.column("F"), TOL_F, "outlier/F");
+    assert_close(
+        &got.p_value,
+        want.column("PValue"),
+        TOL_P_VALUE,
+        "outlier/PValue",
+    );
+}
+
 //////////////
 // glmTreat //
 //////////////
