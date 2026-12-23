@@ -21,7 +21,7 @@
       
       
       <link rel="icon" href="https://cdn.jsdelivr.net/gh/bixverse/.github@v1/profile/assets/bixverse-icon-light.png">
-      <meta name="generator" content="mkdocs-1.6.1, mkdocs-material-9.8.2">
+      <meta name="generator" content="mkdocs-1.6.1, mkdocs-material-9.8.3">
     
     
       
@@ -49,7 +49,7 @@
     
       <link rel="stylesheet" href="https://cdn.jsdelivr.net/gh/bixverse/.github@v1/assets/mkdocs/bixverse.css">
     
-    <script>__md_scope=new URL(".",location),__md_hash=e=>[...e].reduce(((e,_)=>(e<<5)-e+_.charCodeAt(0)),0),__md_get=(e,_=localStorage,t=__md_scope)=>JSON.parse(_.getItem(t.pathname+"."+e)),__md_set=(e,_,t=localStorage,a=__md_scope)=>{try{t.setItem(a.pathname+"."+e,JSON.stringify(_))}catch(e){}}</script>
+    <script>__md_scope=new URL(".",location),__md_hash=e=>[...e].reduce((e,_)=>(e<<5)-e+_.charCodeAt(0),0),__md_get=(e,_=localStorage,t=__md_scope)=>JSON.parse(_.getItem(t.pathname+"."+e)),__md_set=(e,_,t=localStorage,a=__md_scope)=>{try{t.setItem(a.pathname+"."+e,JSON.stringify(_))}catch(e){}}</script>
     
       
 
@@ -1130,7 +1130,7 @@ where the device has work to do. Measure on your data before you switch.</p>
 <p>Not exposed yet: the exact test, <code>glmFit</code>/<code>glmLRT</code>/<code>glmTreat</code> and
 <code>diffSpliceDGE</code>. The crate has all of them.</p>
 <h2 id="how-close-to-r">How close to R?<a class="headerlink" href="#how-close-to-r" title="Permanent link">&para;</a></h2>
-<p>The crate is gated against edgeR 5.0.0, limma 4.0.0 and nebula 1.5.9 on
+<p>The crate is gated against edgeR 5.0.1, limma 4.0.1 and nebula 1.5.9 on
 committed fixtures, and the Python tests run the same fixtures through the
 bindings. The <a href="vignettes/bulk_dge/">bulk vignette</a> reruns the edgeR QL
 F1000 workflow on GSE60450 and matches R on every number it shows. The GPU path
