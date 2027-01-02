@@ -43,6 +43,7 @@ use crate::utils::design::{
     LIMMA_LOWESS_DEFAULTS, choose_lowess_span, gather_rows, hat_diagonal, matrix_rank,
 };
 use crate::utils::recycled::Recycled;
+use crate::utils::simd::{clear_upper_simd, clear_upper_simd_pool};
 use crate::utils::traits::EdgeFloat;
 
 ///////////////
@@ -333,6 +334,7 @@ pub fn voom_lmfit<T: EdgeFloat>(
         fit.sigma[g] = sigma;
         fit.df_residual[g] = df;
     }
+    clear_upper_simd_pool();
 
     let has_rep: Vec<usize> = (0..n_genes).filter(|&g| fit.df_residual[g] > 0.0).collect();
     if has_rep.len() < 2 {
@@ -403,6 +405,7 @@ pub fn voom_lmfit<T: EdgeFloat>(
         final_fit.sigma[g] = sigma;
         final_fit.df_residual[g] = df;
     }
+    clear_upper_simd_pool();
 
     Ok((
         finish(prep.e, w, trend, params.save_trend, n_samples),
@@ -1093,6 +1096,7 @@ fn masked_fit(
     let svd = mat
         .thin_svd()
         .map_err(|e| EdgeErrors::SolveFailed(format!("SVD of the reduced design failed: {e:?}")))?;
+    clear_upper_simd();
     let s = svd.S().column_vector();
     let largest = (0..s.nrows()).fold(0.0_f64, |acc, i| acc.max(s[i]));
     let tol = largest * n_obs.max(n_coef) as f64 * f64::EPSILON;

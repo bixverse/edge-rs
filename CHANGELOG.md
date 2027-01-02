@@ -1,5 +1,15 @@
 # Changelog
 
+## v0.6.2
+
+Tracks edgeR 5.0.1 and limma 4.0.1.
+
+### Fixes
+
+* `nebula_sparse` no longer slows down on x86-64 after faer leaves the AVX
+  registers dirty. The limma, quasi-likelihood and design-matrix functions
+  clear them after their faer calls too. Results are unchanged.
+
 ## v0.6.1
 
 Tracks edgeR 5.0.1 and limma 4.0.1.

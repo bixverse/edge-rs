@@ -7,7 +7,7 @@
 //! zero-count tables apply, to give the starting values every later NEBULA
 //! stage refines. Ports `ptmg_*_eigen` from `nebula`'s C++ plus the R-level
 //! gamma corrections. `ptmg_value_gradient_hessian` supplies the marginal
-//! Hessian edgePython lacks; see `UPSTREAM_DEVIATIONS.md` A20.
+//! Hessian for the projected Newton.
 //!
 //! ### Layout
 //!
@@ -595,9 +595,9 @@ pub(crate) fn ptmg_value_and_gradient_with(
 
 /// Value, gradient and Hessian of the marginal negative log-likelihood.
 ///
-/// Port of `ptmg_ll_der_hes_eigen` plus the R-level corrections. The covariance
-/// of `beta` is read off this observed information; edgePython has no
-/// equivalent (A20).
+/// Port of `ptmg_ll_der_hes_eigen` plus the R-level corrections. Stage one steps
+/// on it; the covariance of `beta` comes from
+/// [`opt_pml`](crate::sc::pml::opt_pml) instead.
 ///
 /// The Hessian is in the direct parametrisation `[beta, sigma, phi]`. The R
 /// package's `ptmg_ll_der_hes2` and `ptmg_ll_der_hes3` also apply

@@ -227,6 +227,7 @@ def nebula_cell_major(
     genes: np.ndarray,
     design: np.ndarray,
     offset: np.ndarray | None = None,
+    norm: str = "none",
     method: str = "ln",
     cpc: float = 0.005,
     mincp: int = 5,

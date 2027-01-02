@@ -73,6 +73,10 @@ pd.crosstab(mono.obs["ind"], mono.obs["stim"])
 # against its first level (`ctrl`), so the coefficient is called
 # `stim[T.stim]`. The donor goes in as the subject key, not in the formula.
 #
+# Every donor here has both conditions, so `norm="tmm"` with the donor as subject
+# barely changes this contrast. To correct it for composition, use each donor
+# and condition pair as the subject and `~ ind + stim` as the formula.
+#
 # `nebula()` returns the fit; `test()` runs the Wald test on it. The fit doesn't
 # care what you test, so further coefficients or contrasts cost nothing extra.
 

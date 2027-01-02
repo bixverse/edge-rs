@@ -19,7 +19,7 @@ edgePython citations are against **version 0.5.1, commit `4be67c8`**
 (2026-10-24). A line number without a commit rots. Entries edgePython has since
 fixed are removed; the remaining IDs keep their numbers because the source
 cites them. Re-pin this paragraph if you re-check the entries against a newer
-checkout.
+checkout. A20 was re-checked against 0.5.4, commit `70af094`, and cites that.
 
 ## Index
 
@@ -33,7 +33,7 @@ checkout.
 | [A17](#a17-splicevariants-is-a-different-test) | `spliceVariants` is a different test | high | `splicing.rs` |
 | [A18](#a18-diffsplicedge-is-not-edgers-procedure) | `diffSpliceDGE` is not edgeR's procedure | high | `splicing.rs` |
 | [A19](#a19-glm_sc_test-drops-the-off-diagonal-covariance) | Single-cell contrasts drop covariance | high | `sc/test.rs` |
-| [A20](#a20-nebula-has-no-marginal-likelihood-hessian) | NEBULA has no marginal Hessian | highest | `sc/ptmg.rs`, `sc/nebula.rs` |
+| [A20](#a20-nebula-ln-never-runs-its-variance-refit) | NEBULA-LN never runs its variance refit | highest | `sc/ptmg.rs`, `sc/nebula.rs` |
 | [A21](#a21-_opt_pml_nb-adds-a-ridge-a-floor-and-a-clamp) | `_opt_pml_nb` ridge, floor and clamp | high | `sc/pml.rs` |
 | [A22](#a22-shrink_sc_disp-drops-genes-converged-at-a-critical-point) | `shrink_sc_disp` drops converged genes | medium | `sc/shrink.rs` |
 | [B2](#b2-fitfdistrobustly-stops-its-root-solve-early) | `fitFDistRobustly` stops `uniroot` early | low | `limma/squeeze_var.rs` |
@@ -203,29 +203,33 @@ model, and the error can go either way, so it is not even conservative.
 `edge-rs` keeps the full `p x p` inverse Fisher information per gene. Single
 coefficients are unaffected. The fix needs the fit to change, not just the test.
 
-### A20. NEBULA has no marginal-likelihood Hessian
+### A20. NEBULA-LN never runs its variance refit
 
-- **Upstream:** `edgepython/sc_fit.py`, the NEBULA-LN path
+- **Upstream:** `edgepython/sc_fit.py:893` (`_fit_gene_nebula_ln`, 0.5.4)
 - **Ported to:** `src/sc/ptmg.rs`, `src/sc/nebula.rs`
-- **Severity:** the highest here. Point estimates survive, inference does not.
+- **Severity:** the highest here, on the genes that need the refit.
 - **Test:** `test_nebula_matches_the_r_package` (`tests/e2e_nebula.rs`)
 
-`nebula` takes SEs from `ptmg_ll_der_hes_eigen`, the Hessian of the *marginal*
-log-likelihood. edgePython has none: `grep trigamma sc_fit.py` is empty, and the
-sigma-sigma block needs `trigamma(cumsumy + alpha)` and `trigamma(y + phi)`. Its
-Hessians at lines 370-402 belong to the inner Laplace step of `_opt_pml_nb`:
-the *penalised* Hessian, a different matrix.
+`nebula` NEBULA-LN checks after stage one whether the large-sample variances are
+safe, and if not refits the subject-level one (LN+HL) or both (HL).
+edgePython makes the same check, records `fit = 2` or `3` (lines 956 to 964) and
+goes straight to the penalised fit (`_opt_pml`, line 975) with the stage-one
+variances. SEs come from that fit's information matrix, so they inherit the wrong
+variances.
 
-Against `nebula` 1.5.8 on data with a real subject effect:
+SE of `grp` against `nebula` 1.5.9 on the committed fixtures, by the reference's
+algorithm:
 
-| | logFC (worst / median) | SE (worst / median) |
-|---|---|---|
-| 6 subjects | 1.9% / 0.16% | 289% / 24% |
-| 20 subjects | 0.07% / 0.02% | 89% / 6.2% |
+| fixture | refit in `nebula` | genes | SE error (median / worst) |
+|---|---|---|---|
+| `sc` | none | 11 | 2e-6 / 2e-5 |
+| `sc` | subject variance | 281 | 11% / 50% |
+| `sc` | both | 6 | 17% / 29% |
+| `sc_small` | both | 118 | 7.8% / 56% |
 
-Fold changes converge as subjects are added; SEs, and so p-values, do not.
-`edge-rs` ports the single-cell stack from `nebula`'s own C++
-(`src/optimization.cpp`) and R driver.
+With the reference variances substituted into edgePython's own penalised fit,
+every `grp` SE on both fixtures agrees to 3.1e-5. `edge-rs` runs the refit, ported from
+`nebula`'s own C++ (`src/optimization.cpp`) and R driver.
 
 Also: `_digamma_nb` is a hand-rolled asymptotic series ("~15 digits"). At the
 lower `sigma` bound `alpha_pr` reaches `1e8` and `alpha_pr^2` reaches `1e16`, so

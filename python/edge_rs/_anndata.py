@@ -85,6 +85,10 @@ class NebulaFit:
     ) -> pd.DataFrame:
         """Wald test of one coefficient or contrast per gene.
 
+        The test is asymptotic in the number of subjects. With fewer than about
+        20, p-values for differences between subjects come out too small; prefer
+        `edger` on the pseudobulk there.
+
         Args:
             coef: A 0-based design column or its name, e.g.
                 ``"condition[T.treated]"``. `None` with no `contrast` takes the
@@ -311,6 +315,7 @@ def nebula(
     genes: Sequence[str] | np.ndarray | pd.Index | None = None,
     mask_obs: str | np.ndarray | pd.Series | None = None,
     offset: np.ndarray | pd.Series | Sequence[float] | None = None,
+    norm: Literal["none", "tmm", "tmmwsp"] = "none",
     method: Literal["ln", "hl"] = "ln",
     cpc: float = 0.005,
     mincp: int = 5,
@@ -343,10 +348,21 @@ def nebula(
             subsetting the AnnData. A boolean array over obs, a boolean Series
             matched to `obs_names` by its index, or the name of a boolean obs
             column. `None` fits every cell. The default offset is still each
-            cell's library size over every gene.
+            cell's library size over every gene, and `norm` factors come from
+            the fitted cells only.
         offset: Strictly positive scaling per cell, one per obs. A Series is
             matched to `obs_names` by its index, anything else by position.
-            `None` uses the library size over every gene of the layer.
+            `None` uses the library size over every gene of the layer, times
+            the subject's `norm` factor.
+        norm: Corrects composition bias between subjects in the default offset.
+            ``"tmm"`` or ``"tmmwsp"`` computes `calc_norm_factors` on the
+            pseudobulk (counts summed per subject over the fitted cells and
+            every gene of the layer) and multiplies each cell's library size by
+            its subject's factor. Excludes `offset`. One factor per subject
+            cannot correct a contrast within a subject, such as control and
+            stimulated cells of each donor. For that, make each donor and
+            condition pair a subject and put the donor in the design, as in
+            the last example.
         method: ``"ln"`` for NEBULA-LN, ``"hl"`` for NEBULA-HL. LN falls back
             to HL below 30 cells per subject, as in R.
         cpc: Drop a gene whose mean count per cell is at most this.
@@ -369,21 +385,30 @@ def nebula(
     Raises:
         ValueError: On a missing layer or column, non-integral counts, a
             two-sided formula, a design of the wrong shape or not of full
-            rank, a bad offset, or no gene passing the filter.
+            rank, a bad offset, `offset` together with `norm`, or no gene
+            passing the filter.
         RuntimeError: With ``device="gpu"`` and no usable GPU.
 
     References:
-        He et al., Communications Biology 4, 629, 2021.
+        He et al., Communications Biology 4, 629, 2021; Robinson and Oshlack,
+        Genome Biology, 2010 (TMM).
 
     Examples:
         >>> fit = edge_rs.nebula(adata, "donor", "~ condition + age", genes=hvgs)
         >>> fit.test(coef="condition[T.treated]").sort_values("p_value").head()
         >>> fit.test(coef="age")
+        >>> fit = edge_rs.nebula(
+        ...     adata, "donor_condition", "~ donor + condition", norm="tmm"
+        ... )
     """
     if device == "gpu" and not _edge_rs.gpu_available():
         raise RuntimeError(
             "No usable GPU: this build lacks the GPU path or wgpu finds no "
             "adapter (Metal, Vulkan or DX12). Use device='cpu'."
+        )
+    if offset is not None and norm != "none":
+        raise ValueError(
+            f"`norm={norm!r}` scales the default offset; drop `offset` or `norm`."
         )
     x, var_names = _counts(adata, layer)
     formula, full, names, terms = None, None, [], []
@@ -468,6 +493,7 @@ def nebula(
         _gene_indices(genes, var_names),
         mm,
         offset=off,
+        norm=norm,
         method=method,
         cpc=cpc,
         mincp=mincp,

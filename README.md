@@ -53,6 +53,8 @@ res = edge_rs.run_limma_voom(counts, design, feature_ids=genes, coef="treated")
 # Single cell: donors as the random effect, raw counts from layers["counts"]
 res = edge_rs.nebula(adata, "donor", "~ condition", genes=hvgs)
 res = edge_rs.nebula(adata, "donor", "~ condition", genes=hvgs, device="gpu")
+# TMM between donors, for composition bias
+res = edge_rs.nebula(adata, "donor", "~ condition", genes=hvgs, norm="tmm")
 ```
 
 The step functions are there too (`filter_by_expr`, `glm_ql_fit`,

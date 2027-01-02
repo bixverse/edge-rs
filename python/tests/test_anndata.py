@@ -5,6 +5,7 @@ the layer read, the subject reorder, the formula, the offset alignment and the
 gene-block transpose. Tolerances are the E2E ones.
 """
 
+from functools import partial
 from typing import Literal
 
 import numpy as np
@@ -79,11 +80,13 @@ def test_nebula_gene_blocks_do_not_change_the_fit(sc):
     )
 
 
-def test_nebula_rejects_normalised_counts(sc):
+@pytest.mark.parametrize("norm", ["none", "tmm"])
+@pytest.mark.parametrize("scale", [1.0 / 3.0, -1.0])
+def test_nebula_rejects_normalised_counts(sc, scale, norm):
     adata = sc.copy()
-    adata.X = adata.X.multiply(1.0 / 3.0).tocsr().astype(np.float32)
+    adata.X = adata.X.multiply(scale).tocsr().astype(np.float32)
     with pytest.raises(ValueError, match="layer="):
-        _fit(adata, layer=None)
+        edge_rs.nebula(adata, "subject", "~ grp", layer=None, norm=norm)
 
 
 @pytest.mark.skipif(not edge_rs.gpu_available(), reason="no wgpu adapter")
@@ -95,3 +98,59 @@ def test_nebula_gpu_tracks_cpu(sc):
     assert_close(gpu["log_fc"], cpu["log_fc"], rel=2e-3, eps=1e-5)
     for col in ["se", "p_value", "subject_overdispersion", "cell_overdispersion"]:
         assert_close(gpu[col], cpu[col], rel=2e-3)
+
+
+@pytest.mark.parametrize(("norm", "method"), [("tmm", "TMM"), ("tmmwsp", "TMMwsp")])
+def test_nebula_norm_matches_hand_built_offset(sc, norm, method):
+    # A gene subset and a mask: factors come from every gene and the fitted cells.
+    mask = np.arange(sc.n_obs) % 4 != 0
+    counts = sc.layers["counts"].toarray().astype(np.float64)
+    bulk = pd.DataFrame(counts[mask]).groupby(sc.obs["subject"].to_numpy()[mask]).sum()
+    factors = edge_rs.calc_norm_factors(bulk.to_numpy().T, method=method)
+    assert not np.allclose(factors, 1.0)
+    offset = sc.obs["subject"].map(pd.Series(factors, index=bulk.index))
+    offset *= counts.sum(axis=1)
+
+    fit = partial(
+        edge_rs.nebula,
+        sc,
+        "subject",
+        "~ grp + cov2",
+        genes=list(sc.var_names[:40]),
+        mask_obs=mask,
+    )
+    got = fit(norm=norm).test(coef="grp")
+    want = fit(offset=offset).test(coef="grp")
+    pd.testing.assert_frame_equal(got, want, rtol=1e-10)
+    assert not np.allclose(got["log_fc"], fit().test(coef="grp")["log_fc"])
+
+
+def test_nebula_offset_excludes_norm(sc):
+    with pytest.raises(ValueError, match="norm"):
+        edge_rs.nebula(sc, "subject", "~ grp", offset=sc.obs["offset"], norm="tmm")
+
+
+@pytest.mark.parametrize("norm", ["tmm", "tmmwsp"])
+def test_nebula_norm_removes_composition_bias(norm):
+    rng = np.random.default_rng(SEED)
+    n_subjects, n_cells, n_genes, n_up = 10, 50, 200, 20
+    subject = np.repeat(np.arange(n_subjects), n_cells)
+    group = subject % 2
+    mean = np.tile(rng.gamma(2.0, 1.0, n_genes), (n_subjects, 1))
+    mean *= rng.gamma(20.0, 1 / 20.0, mean.shape)
+    mean[1::2, :n_up] *= 8.0
+    counts = rng.poisson(mean[subject]).astype(np.float32)
+    obs = pd.DataFrame(
+        {"subject": subject.astype(str), "grp": group},
+        index=np.arange(subject.size).astype(str),
+    )
+    adata = anndata.AnnData(X=sparse.csr_matrix(counts), obs=obs)
+
+    def bias(norm: Literal["none", "tmm", "tmmwsp"]) -> float:
+        fit = edge_rs.nebula(adata, "subject", "~ grp", layer=None, norm=norm)
+        null = fit.test(coef="grp")["log_fc"].iloc[n_up:]
+        return abs(float(null.median()))
+
+    none = bias("none")
+    assert none > 0.3
+    assert bias(norm) < 0.25 * none

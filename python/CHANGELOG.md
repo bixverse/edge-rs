@@ -3,6 +3,24 @@
 Versions here track the Python package, not the `edge-rs` crate. Each release
 says which crate version it builds against.
 
+## 0.5.0
+
+Builds against the `edge-rs` crate at 0.6.2, which tracks edgeR 5.0.1 and
+limma 4.0.1.
+
+**Features**
+
+- `nebula` takes `norm="tmm"` or `norm="tmmwsp"`, which scales each cell's
+  library size by its subject's pseudobulk normalisation factor. The default
+  `norm="none"` leaves results unchanged.
+
+**Fixes**
+
+- `nebula` no longer slows down on x86-64 after faer's matrix multiply leaves
+  the AVX registers dirty. This hit repeated calls in one process and every fit
+  with more than 8 design columns. Results are unchanged.
+- The edgeR and limma functions clear those registers after their faer calls
+  too. Results are unchanged.
 
 ## 0.4.1
 

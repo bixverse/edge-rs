@@ -54,6 +54,7 @@ use crate::utils::linalg::{
     cholesky_lower, cross_inverse, forward_substitute, invert_upper_triangular,
 };
 use crate::utils::recycled::{Recycled, RecycledRow};
+use crate::utils::simd::clear_upper_simd_pool;
 
 /// Weights at or below this drop the observation rather than scaling it.
 ///
@@ -730,6 +731,7 @@ fn fit_shared(
         1.0,
         Par::rayon(0),
     );
+    clear_upper_simd_pool();
 
     let df = n_samples - factor.rank;
     out.df_residual.fill(df as f64);

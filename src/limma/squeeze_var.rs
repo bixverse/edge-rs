@@ -55,6 +55,7 @@ use crate::numeric::interpolate::{interp_linear_extrap, natural_spline_basis};
 use crate::numeric::optimise::{OPTIMIZE_TOL, brent_fmin, brentq};
 use crate::numeric::stats::{median, p_adjust_bh, quantile_type7, rank_average, trimmed_mean};
 use crate::utils::design::{LIMMA_LOWESS_DEFAULTS, choose_lowess_span};
+use crate::utils::simd::clear_upper_simd_pool;
 
 ////////////
 // Consts //
@@ -1788,6 +1789,7 @@ fn spline_fit(basis: &[f64], ncol: usize, e: &[f64]) -> Result<(Vec<f64>, f64, u
 
     let rhs = MatRef::from_column_major_slice(e, nok, 1);
     let coef = qr.solve_lstsq(rhs);
+    clear_upper_simd_pool();
     if (0..ncol).any(|j| !coef[(j, 0)].is_finite()) {
         return Err(EdgeErrors::SolveFailed(
             "the natural spline basis for the variance trend is rank deficient.".to_string(),

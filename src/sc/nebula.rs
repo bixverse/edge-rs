@@ -56,6 +56,7 @@ use crate::sc::ptmg::{
 use crate::sc::test::packed_len;
 use crate::sc::zeros::ZeroCells;
 use crate::utils::linalg::{back_substitute_transpose, cholesky_lower, forward_substitute};
+use crate::utils::simd::clear_upper_simd;
 
 ////////////
 // Consts //
@@ -465,6 +466,7 @@ pub(crate) fn fit_genes(
     let n_subjects = shared.n_subjects;
     kept.par_iter()
         .map(|&g| {
+            clear_upper_simd();
             let counts = positive_indices(sparse, g)?;
             let subject_totals = &totals[g * n_subjects..(g + 1) * n_subjects];
             fit_gene(shared, &counts, subject_totals)

@@ -73,8 +73,8 @@ Every such divergence is recorded in `docs/UPSTREAM_DEVIATIONS.md` (Section A:
 edgePython is wrong; Section B: edgeR/limma are wrong), each with the upstream
 file and line, the ported location, and a test that would fail if the behaviour
 drifted back. **Any new deliberate deviation belongs there.** NEBULA is ported
-from the `nebula` package's own C++, not from edgePython, whose standard errors
-are 6 to 89 per cent off.
+from the `nebula` package's own C++, not from edgePython, which skips
+NEBULA-LN's variance refit (A20).
 
 The edgePython entries were read against version 0.5.1, commit `4be67c8`, and the
 doc says so. A file-and-line citation with no commit behind it rots the moment

@@ -52,6 +52,7 @@ use rayon::prelude::*;
 use crate::limma::RANK_TOL;
 use crate::numeric::stats::trimmed_mean;
 use crate::prelude::*;
+use crate::utils::simd::{clear_upper_simd, clear_upper_simd_pool};
 
 ////////////
 // Consts //
@@ -1670,6 +1671,7 @@ pub fn duplicate_correlation(
             rho.is_finite().then_some(rho)
         })
         .collect();
+    clear_upper_simd_pool();
 
     let z: Vec<f64> = correlations
         .into_iter()
@@ -1753,6 +1755,7 @@ fn mixed_model_varcomp(
     let svd = faer::MatRef::from_column_major_slice(&qtz, mq, n_blocks)
         .svd()
         .ok()?;
+    clear_upper_simd();
     let singular = svd.S().column_vector();
     let u = svd.U();
 

@@ -14,6 +14,7 @@ use rayon::prelude::*;
 use rustc_hash::FxHashMap;
 
 use crate::prelude::*;
+use crate::utils::simd::clear_upper_simd_pool;
 
 ////////////
 // Consts //
@@ -89,6 +90,7 @@ pub fn matrix_rank(design: &[f64], n_rows: usize, n_cols: usize) -> Result<usize
     let svd = mat
         .thin_svd()
         .map_err(|e| EdgeErrors::SolveFailed(format!("SVD of the design matrix failed: {e:?}")))?;
+    clear_upper_simd_pool();
 
     let s = svd.S();
     let values = s.column_vector();
@@ -136,6 +138,7 @@ pub fn non_estimable(
     let mat = as_matrix(design, n_rows, n_cols)?;
     let qr = mat.qr();
     let r = qr.thin_R();
+    clear_upper_simd_pool();
 
     let diag_len = r.nrows().min(r.ncols());
     let diag: Vec<f64> = (0..diag_len).map(|i| r[(i, i)].abs()).collect();
@@ -177,6 +180,7 @@ pub fn non_estimable(
 pub fn hat_diagonal(design: &[f64], n_rows: usize, n_cols: usize) -> Result<Vec<f64>, EdgeErrors> {
     let mat = as_matrix(design, n_rows, n_cols)?;
     let q = mat.qr().compute_thin_Q();
+    clear_upper_simd_pool();
 
     Ok((0..n_rows)
         .map(|i| (0..q.ncols()).map(|j| q[(i, j)] * q[(i, j)]).sum())
@@ -307,6 +311,7 @@ pub fn contrast_as_coef(
     let qr = contrast_mat.qr();
     let q = qr.compute_Q();
     let r = qr.thin_R();
+    clear_upper_simd_pool();
 
     // designT = Q' X', of shape n_cols by n_rows.
     let mut designt = vec![0.0; n_cols * n_rows];
